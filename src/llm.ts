@@ -78,7 +78,12 @@ export async function runBriefing(args: {
   userPrompt: string;
   ctx: ToolContext;
   zi: ZoomInfoMcp;
+  maxToolCalls?: number;
+  timeoutMs?: number;
+  history?: Array<{ role: "user" | "assistant"; content: string }>;
 }): Promise<RunResult> {
+  const maxToolCalls = args.maxToolCalls ?? MAX_TOOL_CALLS;
+  const timeoutMs = args.timeoutMs ?? RUN_TIMEOUT_MS;
   if (!llmConfigured()) {
     throw new LlmNotConfiguredError(
       "LLM not configured: set LLM_API_KEY and LLM_MODEL (xAI or OpenAI key).",
@@ -90,21 +95,22 @@ export async function runBriefing(args: {
 
   const messages: ChatMessage[] = [
     { role: "system", content: args.systemPrompt },
+    ...(args.history ?? []),
     { role: "user", content: args.userPrompt },
   ];
 
-  const deadline = Date.now() + RUN_TIMEOUT_MS;
+  const deadline = Date.now() + timeoutMs;
   let toolCalls = 0;
   let promptTokens = 0;
   let completionTokens = 0;
 
-  for (let step = 0; step <= MAX_TOOL_CALLS; step++) {
+  for (let step = 0; step <= maxToolCalls; step++) {
     const remaining = deadline - Date.now();
     if (remaining <= 0) {
-      throw new Error(`Briefing run timed out after ${RUN_TIMEOUT_MS}ms (tool calls so far: ${toolCalls}).`);
+      throw new Error(`Run timed out after ${timeoutMs}ms (tool calls so far: ${toolCalls}).`);
     }
 
-    const allowTools = toolCalls < MAX_TOOL_CALLS;
+    const allowTools = toolCalls < maxToolCalls;
     const res = await fetch(`${BASE_URL}/chat/completions`, {
       method: "POST",
       headers: {
@@ -186,7 +192,7 @@ export async function runBriefing(args: {
     }
   }
 
-  throw new Error(`Briefing exceeded ${MAX_TOOL_CALLS} tool calls without finishing.`);
+  throw new Error(`Run exceeded ${maxToolCalls} tool calls without finishing.`);
 }
 
 export { ZoomInfoAuthError, ZoomInfoUnavailableError };

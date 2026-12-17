@@ -9,7 +9,7 @@ import type { DurableStore } from "./lib/durable-store.ts";
 import { claimEvent, claimRunSlot, runsToday, MAX_RUNS_PER_DAY } from "./guard.ts";
 import { runBriefing, LlmNotConfiguredError, ZoomInfoAuthError } from "./llm.ts";
 import { ZoomInfoMcp } from "./zoominfo.ts";
-import { PLAYBOOKS, MENU_TEXT, routeText, isMenuAsk, systemPrompt, morningDigestPrompt } from "./playbooks.ts";
+import { PLAYBOOKS, MENU_TEXT, routeText, isMenuAsk, systemPrompt, morningDigestPrompt, askSystemPrompt } from "./playbooks.ts";
 import { saveLatestBrief, type ToolContext } from "./tools.ts";
 import { DIGEST_TARGET_KV_KEY } from "./lib/digest-target.ts";
 import {
@@ -147,6 +147,96 @@ export function createSlackApp(deps: ScoutDeps): App {
     }
   }
 
+
+  /** Ask mode: open-ended plain-language ZoomInfo research with thread memory. */
+  async function runAsk(args: {
+    text: string;
+    channelId: string;
+    threadTs?: string;
+    userId?: string;
+    say: (msg: Record<string, unknown>) => Promise<unknown>;
+  }): Promise<void> {
+    const slot = await claimRunSlot(store);
+    if (!slot.ok) {
+      await args.say({
+        text: `Scout hit today's run cap (${MAX_RUNS_PER_DAY}). Try again tomorrow, or raise SCOUT_MAX_RUNS_PER_DAY.`,
+        ...(args.threadTs ? { thread_ts: args.threadTs } : {}),
+      });
+      return;
+    }
+
+    const histKey = args.threadTs
+      ? `ask-history:${args.channelId}:${args.threadTs}`
+      : `ask-history:${args.channelId}:${args.userId ?? "anon"}`;
+    const rawHist = await store.get(histKey);
+    const prior = (Array.isArray(rawHist) ? rawHist : []) as Array<{ role: "user" | "assistant"; content: string }>;
+
+    // Ack in place, then edit the ack into the final answer (one message).
+    let ackTs: string | undefined;
+    try {
+      const ack = (await args.say({
+        text: "On it — searching ZoomInfo…",
+        ...(args.threadTs ? { thread_ts: args.threadTs } : {}),
+      })) as { ts?: string } | undefined;
+      ackTs = ack?.ts;
+    } catch { /* ack is best-effort */ }
+
+    const deliver = async (text: string) => {
+      if (ackTs) {
+        try {
+          await app.client.chat.update({ channel: args.channelId, ts: ackTs, text: text.slice(0, 38000) });
+          return;
+        } catch { /* fall through to a fresh message */ }
+      }
+      await args.say({ text: text.slice(0, 38000), ...(args.threadTs ? { thread_ts: args.threadTs } : {}) });
+    };
+
+    const ctx: ToolContext = {
+      store,
+      slack: app.client as unknown as ToolContext["slack"],
+      channelId: args.channelId,
+      threadTs: args.threadTs,
+      userId: args.userId,
+    };
+
+    try {
+      const result = await runBriefing({
+        systemPrompt: askSystemPrompt(),
+        userPrompt: args.text,
+        ctx,
+        zi,
+        maxToolCalls: Number(process.env.SCOUT_ASK_MAX_TOOL_CALLS ?? 25),
+        timeoutMs: Number(process.env.SCOUT_ASK_TIMEOUT_MS ?? 240_000),
+        history: prior.slice(-12),
+      });
+      const text = result.text || "No result returned. Check ops channel / logs.";
+      await deliver(text);
+      const next = [
+        ...prior,
+        { role: "user" as const, content: args.text.slice(0, 4000) },
+        { role: "assistant" as const, content: text.slice(0, 4000) },
+      ].slice(-12);
+      await store.put(histKey, next);
+      console.log(
+        `[scout] ask ok tools=${result.toolCalls} tokens=${result.promptTokens}+${result.completionTokens} runsToday=${await runsToday(store)}`,
+      );
+    } catch (e) {
+      if (e instanceof ZoomInfoAuthError) {
+        await deliver("ZoomInfo auth failed — Scout can't pull live data. The service-account credentials need fixing (ops has the detail). No answer was invented.");
+        await ops("auth_error", "ZoomInfo auth failed during ask", e.message);
+        return;
+      }
+      if (e instanceof LlmNotConfiguredError) {
+        await deliver("Scout's LLM key isn't set yet (LLM_API_KEY / LLM_MODEL). Menu and buttons work; research answers need that key.");
+        await ops("failure", "LLM not configured", e.message);
+        return;
+      }
+      const msg = e instanceof Error ? e.message : String(e);
+      await deliver(`Scout run failed: ${msg.slice(0, 300)}`);
+      await ops("failure", "Ask run failed", msg.slice(0, 500));
+    }
+  }
+
   async function handleText(args: {
     text: string;
     channelId: string;
@@ -202,10 +292,9 @@ export function createSlackApp(deps: ScoutDeps): App {
       return;
     }
 
-    // General chat / won-lost / dig-in: one capped briefing-loop run with the raw text.
-    await runPlaybook({
-      playbook: 5,
-      extra: text,
+    // Plain-language question -> Ask mode (open ZoomInfo research).
+    await runAsk({
+      text,
       channelId: args.channelId,
       threadTs: args.threadTs,
       userId: args.userId,
@@ -219,7 +308,7 @@ export function createSlackApp(deps: ScoutDeps): App {
     await handleText({
       text: event.text ?? "",
       channelId: event.channel,
-      threadTs: event.thread_ts ?? event.ts,
+      threadTs: event.thread_ts,
       userId: event.user,
       say: async (m) => say(m as never),
     });
@@ -238,7 +327,7 @@ export function createSlackApp(deps: ScoutDeps): App {
     await handleText({
       text: m.text ?? "",
       channelId: m.channel,
-      threadTs: m.thread_ts ?? m.ts,
+      threadTs: m.thread_ts,
       userId: m.user,
       say: async (msg) => say(msg as never),
     });

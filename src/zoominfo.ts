@@ -27,7 +27,7 @@ export type McpToolDef = {
 const MCP_URL = process.env.ZOOMINFO_MCP_URL ?? "https://mcp.zoominfo.com/mcp";
 const TOKEN_URL =
   process.env.ZOOMINFO_TOKEN_URL ?? "https://okta-login.zoominfo.com/oauth2/default/v1/token";
-const SCOPE = process.env.ZOOMINFO_SCOPE ?? "zi_api zi_mcp api:data:mcp";
+const SCOPE = process.env.ZOOMINFO_SCOPE ?? "zi_api zi_mcp api:data:mcp"; // client-credentials: no openid/profile/email (ZoomInfo rejects OIDC scopes on this grant)
 
 type TokenCache = { accessToken: string; expiresAtMs: number };
 
