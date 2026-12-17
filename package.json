@@ -1,0 +1,30 @@
+{
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.0.0",
+    "@slack/bolt": "^4.0.0",
+    "croner": "^9.0.0",
+    "pg": "^8.13.0",
+    "zod": "^3.24.0"
+  },
+  "description": "Scout v2 \u2014 Slack (Socket Mode) + ZoomInfo MCP briefings for Agile Lab Services. Always-on, autonomous, capped.",
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/pg": "^8.11.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.7.0"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "name": "scout-v2",
+  "private": true,
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "dev": "tsx src/index.ts",
+    "start": "node dist/src/index.js",
+    "test": "node --import tsx --test test/*.test.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "type": "module",
+  "version": "2.0.0"
+}
