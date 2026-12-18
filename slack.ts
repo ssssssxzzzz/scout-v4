@@ -70,9 +70,12 @@ export function createSlackApp(deps: ScoutDeps): App {
   });
 
   const { store, zi } = deps;
+  const inFlight = new Set<string>(); // channel/thread keys with a live ask run
 
   async function ops(kind: "failure" | "auth_error" | "info", title: string, detail?: string) {
-    await postOps(async () => app.client as never, kind, title, detail).catch(() => undefined);
+    const { loadChannelMapResolved } = await import("./lib/channel-map.ts");
+    const opsChannel = (await loadChannelMapResolved(store)).ops;
+    await postOps(async () => app.client as never, kind, title, detail, opsChannel).catch(() => undefined);
   }
 
 
@@ -143,7 +146,31 @@ export function createSlackApp(deps: ScoutDeps): App {
     const user = isDigest ? morningDigestPrompt() : pb!.prompt(args.extra);
 
     try {
-      const result = await runBriefing({ systemPrompt: sys, userPrompt: user, ctx, zi });
+      let result = await runBriefing({ systemPrompt: sys, userPrompt: user, ctx, zi, maxToolCalls: 25, timeoutMs: 300_000 });
+      if (isDigest || args.playbook === 6) {
+        const { digestLooksComplete, DIGEST_FINISH_PROMPT } = await import("./playbooks.ts");
+        if (!digestLooksComplete(result.text, result.toolsUsed)) {
+          const finish = await runBriefing({
+            systemPrompt: sys,
+            userPrompt: `${DIGEST_FINISH_PROMPT}\n\nYour unfinished draft was:\n${result.text.slice(0, 2000)}`,
+            ctx,
+            zi,
+            maxToolCalls: 15,
+            timeoutMs: 240_000,
+          });
+          result = {
+            ...finish,
+            toolCalls: result.toolCalls + finish.toolCalls,
+            toolsUsed: [...result.toolsUsed, ...finish.toolsUsed],
+            promptTokens: result.promptTokens + finish.promptTokens,
+            completionTokens: result.completionTokens + finish.completionTokens,
+          };
+          if (!digestLooksComplete(result.text, result.toolsUsed)) {
+            await ops("failure", "digest incomplete after finish pass", result.text.slice(0, 400));
+            result = { ...result, text: `${result.text}\n\n(Digest incomplete — Scout could not finish scoring/routing this run. Ops has been notified; rerun with \`morning digest\`.)` };
+          }
+        }
+      }
       const text = result.text || "No result returned. Check ops channel / logs.";
       await saveLatestBrief(store, text);
       await recordUsage(result.promptTokens, result.completionTokens, result.toolCalls);
@@ -189,6 +216,16 @@ export function createSlackApp(deps: ScoutDeps): App {
     userId?: string;
     say: (msg: Record<string, unknown>) => Promise<unknown>;
   }): Promise<void> {
+    const flightKey = `${args.channelId}:${args.threadTs ?? "main"}`;
+    if (inFlight.has(flightKey)) {
+      await args.say({
+        text: "Still working on your last question — one at a time so the answers stay grounded. I'll post it here when it lands.",
+        ...(args.threadTs ? { thread_ts: args.threadTs } : {}),
+      });
+      return;
+    }
+    inFlight.add(flightKey);
+    try {
     const slot = await claimRunSlot(store);
     if (!slot.ok) {
       await args.say({
@@ -233,14 +270,28 @@ export function createSlackApp(deps: ScoutDeps): App {
     };
 
     try {
+      let lastProgressAt = 0;
       const result = await runBriefing({
         systemPrompt: askSystemPrompt(),
         userPrompt: args.text,
         ctx,
         zi,
-        maxToolCalls: Number(process.env.SCOUT_ASK_MAX_TOOL_CALLS ?? 25),
-        timeoutMs: Number(process.env.SCOUT_ASK_TIMEOUT_MS ?? 240_000),
+        maxToolCalls: Number(process.env.SCOUT_ASK_MAX_TOOL_CALLS ?? 15),
+        timeoutMs: Number(process.env.SCOUT_ASK_TIMEOUT_MS ?? 300_000),
         history: prior.slice(-12),
+        onProgress: ({ toolCalls, elapsedMs }) => {
+          const now = Date.now();
+          if (!ackTs || now - lastProgressAt < 8_000) return;
+          lastProgressAt = now;
+          const secs = Math.round(elapsedMs / 1000);
+          void app.client.chat
+            .update({
+              channel: args.channelId,
+              ts: ackTs,
+              text: `On it — searching ZoomInfo… (${toolCalls} searches done, ${secs}s in)`,
+            })
+            .catch(() => undefined);
+        },
       });
       const text = result.text || "No result returned. Check ops channel / logs.";
       await deliver(text);
@@ -269,6 +320,9 @@ export function createSlackApp(deps: ScoutDeps): App {
       await deliver(`Scout run failed: ${msg.slice(0, 300)}`);
       await ops("failure", "Ask run failed", msg.slice(0, 500));
     }
+    } finally {
+      inFlight.delete(flightKey);
+    }
   }
 
   async function handleText(args: {
@@ -279,6 +333,64 @@ export function createSlackApp(deps: ScoutDeps): App {
     say: (msg: Record<string, unknown>) => Promise<unknown>;
   }): Promise<void> {
     const text = args.text.replace(/<@[^>]+>/g, "").trim();
+
+    // --- Slack-native channel routing ---
+    const routeMatch = text.match(/^route\s+([a-z0-9_-]+)\s+here\b/i);
+    const unrouteMatch = text.match(/^unroute\s+([a-z0-9_-]+)\b/i);
+    if (routeMatch || unrouteMatch || /^routing\b/i.test(text)) {
+      const { ROUTING_KV_KEY, parseRoutingOverrides, parseLaneName, loadChannelMapResolved } =
+        await import("./lib/channel-map.ts");
+      const overrides = parseRoutingOverrides(await store.get(ROUTING_KV_KEY));
+      if (/^routing\b/i.test(text)) {
+        const map = await loadChannelMapResolved(store);
+        const fmt = (id: string | null) => (id ? `<#${id}>` : "not set");
+        await args.say({
+          text: [
+            "*Scout channel routing*",
+            `• digest → ${fmt(map.digest)}`,
+            `• hot-excursions → ${fmt(map.hotExcursions)}`,
+            `• facility-events → ${fmt(map.facilityEvents)}`,
+            `• lab-moves → ${fmt(map.labMoves)}`,
+            `• weekly → ${fmt(map.weekly)}`,
+            `• ops → ${fmt(map.ops)}`,
+            "Change one: go to that channel and say `@Scout route <lane> here`. Clear one: `@Scout unroute <lane>`.",
+          ].join("\n"),
+          ...(args.threadTs ? { thread_ts: args.threadTs } : {}),
+        });
+        return;
+      }
+      const lane = parseLaneName((routeMatch ?? unrouteMatch)![1]);
+      if (!lane) {
+        await args.say({
+          text: "Lanes: `hot-excursions`, `facility-events`, `lab-moves`, `weekly`, `digest`, `ops`. Example: `@Scout route facility-events here`",
+          ...(args.threadTs ? { thread_ts: args.threadTs } : {}),
+        });
+        return;
+      }
+      if (routeMatch) {
+        overrides[lane] = args.channelId;
+        await store.put(ROUTING_KV_KEY, overrides);
+        if (lane === "digest") {
+          await store.put(DIGEST_TARGET_KV_KEY, {
+            channelId: args.channelId,
+            ...(args.userId ? { userId: args.userId } : {}),
+            setAt: new Date().toISOString(),
+          });
+        }
+        await args.say({
+          text: `Routed *${lane.replace(/_/g, "-")}* → this channel (<#${args.channelId}>). Takes effect immediately.`,
+          ...(args.threadTs ? { thread_ts: args.threadTs } : {}),
+        });
+      } else {
+        delete overrides[lane];
+        await store.put(ROUTING_KV_KEY, overrides);
+        await args.say({
+          text: `Cleared Slack routing for *${lane.replace(/_/g, "-")}* (falls back to the Railway variable if one is set).`,
+          ...(args.threadTs ? { thread_ts: args.threadTs } : {}),
+        });
+      }
+      return;
+    }
 
     if (/send morning digests here/i.test(text)) {
       await store.put(DIGEST_TARGET_KV_KEY, {

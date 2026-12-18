@@ -29,6 +29,7 @@ type ChatMessage = {
 export type RunResult = {
   text: string;
   toolCalls: number;
+  toolsUsed: string[];
   promptTokens: number;
   completionTokens: number;
 };
@@ -81,6 +82,7 @@ export async function runBriefing(args: {
   maxToolCalls?: number;
   timeoutMs?: number;
   history?: Array<{ role: "user" | "assistant"; content: string }>;
+  onProgress?: (info: { toolCalls: number; lastTools: string[]; elapsedMs: number }) => void;
 }): Promise<RunResult> {
   const maxToolCalls = args.maxToolCalls ?? MAX_TOOL_CALLS;
   const timeoutMs = args.timeoutMs ?? RUN_TIMEOUT_MS;
@@ -99,7 +101,10 @@ export async function runBriefing(args: {
     { role: "user", content: args.userPrompt },
   ];
 
-  const deadline = Date.now() + timeoutMs;
+  const startedAt = Date.now();
+  const deadline = startedAt + timeoutMs;
+  let nudges = 0;
+  const toolsUsed: string[] = [];
   let toolCalls = 0;
   let promptTokens = 0;
   let completionTokens = 0;
@@ -143,53 +148,66 @@ export async function runBriefing(args: {
     if (!msg) throw new Error("LLM returned no message.");
 
     if (!msg.tool_calls || msg.tool_calls.length === 0) {
-      return {
-        text: (msg.content ?? "").trim(),
-        toolCalls,
-        promptTokens,
-        completionTokens,
-      };
+      const finalText = (msg.content ?? "").trim();
+      // Guard: a progress narration ("I'm checking…") is not an answer.
+      // If tools were available and barely used, push the model to finish.
+      const looksLikeProgress =
+        (/^(i'?m |i am |let me |checking|searching|looking|working on|one moment|hold on)/i.test(finalText) ||
+          /\b(scoring them|checking suppression|might clear the bar|did not return usable|still checking|will follow up)\b/i.test(finalText)) &&
+        finalText.length < 600;
+      if (looksLikeProgress && toolCalls < maxToolCalls && nudges < 2) {
+        nudges++;
+        messages.push(msg);
+        messages.push({
+          role: "user",
+          content:
+            "That was a progress update, not an answer. Do not narrate. Call the tools you need now (batch independent searches in parallel), then give the final answer with evidence. If data is thin, say what you searched and what came back empty.",
+        });
+        continue;
+      }
+      return { text: finalText, toolCalls, toolsUsed, promptTokens, completionTokens };
     }
 
     messages.push(msg);
 
-    for (const call of msg.tool_calls) {
-      toolCalls++;
-      let resultText: string;
-      let parsed: Record<string, unknown> = {};
-      try {
-        parsed = JSON.parse(call.function.arguments || "{}") as Record<string, unknown>;
-      } catch {
-        parsed = {};
-      }
-
-      try {
-        if (ziNames.has(call.function.name)) {
-          resultText = await args.zi.callTool(call.function.name.replace(/^zi_/, ""), parsed);
-        } else {
-          const local = localByName.get(call.function.name);
-          if (!local) {
-            resultText = JSON.stringify({ error: `unknown tool ${call.function.name}` });
-          } else {
-            resultText = await local.run(args.ctx, parsed);
+    // Execute this step's tool calls in parallel — ZoomInfo latency dominates.
+    const results = await Promise.all(
+      msg.tool_calls.map(async (call) => {
+        let parsed: Record<string, unknown> = {};
+        try {
+          parsed = JSON.parse(call.function.arguments || "{}") as Record<string, unknown>;
+        } catch {
+          parsed = {};
+        }
+        try {
+          if (ziNames.has(call.function.name)) {
+            return { id: call.id, text: await args.zi.callTool(call.function.name.replace(/^zi_/, ""), parsed) };
           }
+          const local = localByName.get(call.function.name);
+          if (!local) return { id: call.id, text: JSON.stringify({ error: `unknown tool ${call.function.name}` }) };
+          return { id: call.id, text: await local.run(args.ctx, parsed) };
+        } catch (e) {
+          if (e instanceof ZoomInfoAuthError) throw e; // fail fast — auth will not fix itself inside the loop
+          return {
+            id: call.id,
+            text: JSON.stringify({
+              error: e instanceof Error ? e.message : String(e),
+              note: "Tool failed once. Do not retry the same call; finish with what you have or report the failure in one line.",
+            }),
+          };
         }
-      } catch (e) {
-        if (e instanceof ZoomInfoAuthError) {
-          throw e; // fail fast — auth will not fix itself inside the loop
-        }
-        resultText = JSON.stringify({
-          error: e instanceof Error ? e.message : String(e),
-          note: "Tool failed once. Do not retry the same call; finish with what you have or report the failure in one line.",
-        });
-      }
-
-      messages.push({
-        role: "tool",
-        tool_call_id: call.id,
-        content: resultText.slice(0, 60_000),
-      });
+      }),
+    );
+    toolCalls += msg.tool_calls.length;
+    toolsUsed.push(...msg.tool_calls.map((c) => c.function.name));
+    for (const r of results) {
+      messages.push({ role: "tool", tool_call_id: r.id, content: r.text.slice(0, 60_000) });
     }
+    args.onProgress?.({
+      toolCalls,
+      lastTools: msg.tool_calls.map((c) => c.function.name),
+      elapsedMs: Date.now() - startedAt,
+    });
   }
 
   throw new Error(`Run exceeded ${maxToolCalls} tool calls without finishing.`);

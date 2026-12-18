@@ -14,7 +14,7 @@ import { ZoomInfoMcp } from "./zoominfo.ts";
 import { systemPrompt, morningDigestPrompt, PLAYBOOKS } from "./playbooks.ts";
 import { saveLatestBrief, type ToolContext } from "./tools.ts";
 import { DIGEST_TARGET_KV_KEY, parseDigestTarget, digestTargetFromEnv } from "./lib/digest-target.ts";
-import { loadChannelMap } from "./lib/channel-map.ts";
+import { loadChannelMapResolved } from "./lib/channel-map.ts";
 import { postOps } from "./lib/ops.ts";
 import { loadScoringConfig } from "./lib/scoring.ts";
 
@@ -23,12 +23,14 @@ export function startSchedules(args: { app: App; store: DurableStore; zi: ZoomIn
   const jobs: Cron[] = [];
 
   const ops = async (kind: "failure" | "auth_error" | "heartbeat" | "info" | "zero_results", title: string, detail?: string) => {
-    await postOps(async () => app.client as never, kind, title, detail).catch(() => undefined);
+    const { loadChannelMapResolved } = await import("./lib/channel-map.ts");
+    const opsChannel = (await loadChannelMapResolved(store)).ops;
+    await postOps(async () => app.client as never, kind, title, detail, opsChannel).catch(() => undefined);
   };
 
   async function runScheduled(kind: "morning-digest" | "weekly-brief"): Promise<void> {
     const target = parseDigestTarget(await store.get(DIGEST_TARGET_KV_KEY)) ?? digestTargetFromEnv();
-    const weeklyChannel = (process.env.SCOUT_CHANNEL_WEEKLY ?? "").trim();
+    const weeklyChannel = (await loadChannelMapResolved(store)).weekly ?? "";
     const channelId = kind === "weekly-brief" && weeklyChannel ? weeklyChannel : target?.channelId;
 
     if (!channelId) {
@@ -59,14 +61,40 @@ export function startSchedules(args: { app: App; store: DurableStore; zi: ZoomIn
     };
 
     try {
-      const result = await runBriefing({
-        systemPrompt: systemPrompt(
-          kind === "morning-digest" ? ["morning-digest", "three-feeds"] : ["weekly-brief", "three-feeds"],
-        ),
+      const sys = systemPrompt(
+        kind === "morning-digest" ? ["morning-digest", "three-feeds"] : ["weekly-brief", "three-feeds"],
+      );
+      let result = await runBriefing({
+        systemPrompt: sys,
         userPrompt: kind === "morning-digest" ? morningDigestPrompt() : PLAYBOOKS[6].prompt(""),
         ctx,
         zi,
+        maxToolCalls: 25,
+        timeoutMs: 300_000,
       });
+      const { digestLooksComplete, DIGEST_FINISH_PROMPT } = await import("./playbooks.ts");
+      if (!digestLooksComplete(result.text, result.toolsUsed)) {
+        console.log(`[scout] schedule ${kind} incomplete — running finish pass`);
+        const finish = await runBriefing({
+          systemPrompt: sys,
+          userPrompt: `${DIGEST_FINISH_PROMPT}\n\nYour unfinished draft was:\n${result.text.slice(0, 2000)}`,
+          ctx,
+          zi,
+          maxToolCalls: 15,
+          timeoutMs: 240_000,
+        });
+        result = {
+          ...finish,
+          toolCalls: result.toolCalls + finish.toolCalls,
+          toolsUsed: [...result.toolsUsed, ...finish.toolsUsed],
+          promptTokens: result.promptTokens + finish.promptTokens,
+          completionTokens: result.completionTokens + finish.completionTokens,
+        };
+        if (!digestLooksComplete(result.text, result.toolsUsed)) {
+          await ops("failure", `${kind} incomplete after finish pass`, result.text.slice(0, 400));
+          result = { ...result, text: `${result.text}\n\n(Digest incomplete — Scout could not finish scoring/routing this run. Ops has been notified; rerun with \`morning digest\`.)` };
+        }
+      }
       await saveLatestBrief(store, result.text);
       await app.client.chat.postMessage({
         channel: channelId,
@@ -93,7 +121,7 @@ export function startSchedules(args: { app: App; store: DurableStore; zi: ZoomIn
   jobs.push(
     new Cron("0 11 * * *", { timezone: "Etc/UTC" }, async () => {
       try {
-        const map = loadChannelMap();
+        const map = await loadChannelMapResolved(store);
         const target = parseDigestTarget(await store.get(DIGEST_TARGET_KV_KEY)) ?? digestTargetFromEnv();
         const scoring = loadScoringConfig();
         const ziHealth = await zi.health();
