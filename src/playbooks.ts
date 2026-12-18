@@ -214,7 +214,7 @@ export function digestLooksComplete(text: string, toolsUsed: string[]): boolean 
   return toolsUsed.includes("post_act_cards") || toolsUsed.includes("route_lead_alerts");
 }
 
-export const SCOUT_BUILD = "2026-12-18.10 deterministic NC search tool";
+export const SCOUT_BUILD = "2026-12-18.11 batched scoops calls";
 
 export const DIGEST_FINISH_PROMPT =
   "You stopped mid-digest without finishing. Finish NOW, in this run: take the candidates you already found, run score_lead on each, run check_lead_alert, then either post_act_cards + route_lead_alerts for the ones that clear the bar, or state exactly: 'No AHP-grade facility moves today' plus the top near-miss and why it failed. Do not start new broad searches. Do not narrate progress. Landlord-name company searches are a dead end — landlord signals come from scoops keyword searches only; if that branch is empty, skip it.";

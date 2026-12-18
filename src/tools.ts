@@ -96,12 +96,13 @@ export const LOCAL_TOOLS: LocalTool[] = [
         Promise.race([p, new Promise<T>((_, rej) => setTimeout(() => rej(new Error(`timed out ${ms}ms`)), ms))]);
       const seen = new Map<string, { company: string; date: string; description: string; query: string }>();
       const perQuery: Array<{ query: string; returned: number; error?: string }> = [];
-      await Promise.all(
-        queries.map(async (q) => {
+      // ZoomInfo's MCP server processes slowly/serially (probe: 8 parallel calls took ~2 min).
+      // Batch 3 at a time with a 90s per-call budget so queued calls don't time out.
+      const runQuery = async (q: string): Promise<void> => {
           try {
             const raw = await withTimeout(
               ctx.zi!.callTool("search_scoops", { description: q, publishedStartDate: start, pageSize: 25, sort: "-originalPublishedDate" }),
-              40_000,
+              90_000,
             );
             const parsed = JSON.parse(raw) as Record<string, unknown>;
             const content = (parsed.content as Array<{ text?: string }> | undefined)?.[0]?.text ?? raw;
@@ -121,8 +122,10 @@ export const LOCAL_TOOLS: LocalTool[] = [
           } catch (e) {
             perQuery.push({ query: q, returned: 0, error: e instanceof Error ? e.message.slice(0, 140) : String(e) });
           }
-        }),
-      );
+      };
+      for (let i = 0; i < queries.length; i += 3) {
+        await Promise.all(queries.slice(i, i + 3).map(runQuery));
+      }
       const results = [...seen.values()].sort((a, b) => b.date.localeCompare(a.date)).slice(0, 40);
       return JSON.stringify({
         ok: true,
