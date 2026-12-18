@@ -122,7 +122,8 @@ export const PLAYBOOKS: Record<number, Playbook> = {
       (extra
         ? `Account: ${extra}\n`
         : `No account was named. Ask Jacob which account — do not run ZoomInfo searches.\n`) +
-      `Short firmographics + latest facility/ops/QA scoops + facilities/QA/ops contacts only (no generic HR/sales). One account, max 3 act-style bullets, each with the AHP why-line when a signal exists. Prefer facility/ops over bare intent. Offer to add it to the priority watchlist.`,
+      `Short firmographics + latest facility/ops/QA scoops + facilities/QA/ops contacts only (no generic HR/sales). One account, max 3 act-style bullets, each with the AHP why-line when a signal exists. Prefer facility/ops over bare intent. Offer to add it to the priority watchlist.\n` +
+      `DECON VENDOR INTEL (always include a short section): ZoomInfo does not list service vendors directly, so hunt indirect evidence and label confidence honestly — (1) scoops mentioning the account with decontamination, VHP, TOMI, Bioquell, or a named service vendor; (2) technographics showing decon equipment installed (suggests in-house program vs contracted service); (3) job postings or scoops referencing decon SOPs/vendors; (4) the facilities/EHS/QA contact who would own the decon decision. Report as: incumbent vendor if evidenced (with source + date), in-house program if equipment evidence suggests it, or 'no evidence found — decision owner is <name/title>'. Never present a guess as fact.`,
   },
   6: {
     id: 6,
@@ -205,6 +206,7 @@ export function askSystemPrompt(): string {
     "  * EVERY zi_search_scoops call MUST include description keywords. Date-only or state-only scoops searches return MCP 500 errors — and a 500 is a failed search, NEVER 'no results'. If a scoops call 500s, retry once with description keywords added.",
     "  * NC facility discovery: call the local tool search_nc_facility_scoops FIRST (it runs the probe-verified description searches deterministically). Filter its results to lab/pharma facility relevance yourself. Use zi_search_scoops directly only for targeted follow-ups, always with description keywords.",
     "  * Facility answers must show their work: qualifying signals first (company, site, event, date, aHP relevance); if none qualify, list the top 5 nearest results with the exclusion reason for each. Facility events are infrequent — default window 180 days unless a shorter one was asked for.",
+    "- AGILE'S MARKET IS BROADER THAN PHARMA (Operator, Dec 18): hospitals, hospital cleanrooms, compounding and clinical labs, med-device and research facilities below the biotech threshold all count. Agile's wedge is equipment install / decommission / lab moves — install and move signals (new lab buildouts, flooring or HVAC redos, relocations) are decon door-openers and qualify as signals. Never filter a result out solely for being non-pharma; judge by cleanroom/lab relevance.",
     "  * state='NC' is allowed ONLY together with description keywords (state alone 500s; state keys off HQ/person location, so it misses out-of-state-owned NC plants — description place keywords are the primary NC mechanism).",
     "  * scoopTypes=['Facilities Relocation / Expansion'] is a valid value but broad (office moves included) — always pair it with description keywords and filter results to lab/pharma sites yourself.",
     "  * Company-first path also works: zi_search_companies (state NC + industryKeywords) to build the NC company list, then scoops with description=<company name> per company.",
@@ -222,7 +224,7 @@ export function digestLooksComplete(text: string, toolsUsed: string[]): boolean 
   return toolsUsed.includes("post_act_cards") || toolsUsed.includes("route_lead_alerts");
 }
 
-export const SCOUT_BUILD = "2026-12-18.17 foolproof menu + lean mode";
+export const SCOUT_BUILD = "2026-12-18.19 widened scope + decon vendor intel";
 
 export const DIGEST_FINISH_PROMPT =
   "You stopped mid-digest without finishing. Finish NOW, in this run: take the candidates you already found, run score_lead on each, run check_lead_alert, then either post_act_cards + route_lead_alerts for the ones that clear the bar, or state exactly: 'No AHP-grade facility moves today' plus the top near-miss and why it failed. Do not start new broad searches. Do not narrate progress. Landlord-name company searches are a dead end — landlord signals come from scoops keyword searches only; if that branch is empty, skip it.";

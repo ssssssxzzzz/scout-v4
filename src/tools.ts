@@ -84,15 +84,19 @@ export const LOCAL_TOOLS: LocalTool[] = [
         "Research Triangle",
         "fill-finish North Carolina",
         "suite qualification",
+        "cleanroom North Carolina",
+        "hospital expansion North Carolina",
+        "laboratory relocation",
         "Fujifilm Holly Springs",
         "Durham biotech",
         "North Carolina shutdown",
+        "lab move North Carolina",
         ...(Array.isArray(args.extraKeywords) ? args.extraKeywords.filter((x): x is string => typeof x === "string").slice(0, 4) : []),
       ];
       const withTimeout = <T,>(p: Promise<T>, ms: number): Promise<T> =>
         Promise.race([p, new Promise<T>((_, rej) => setTimeout(() => rej(new Error(`timed out ${ms}ms`)), ms))]);
       // Credit guardrail: reuse a <12h-old identical search instead of re-burning ZoomInfo credits.
-      const effectiveQueries = lean ? queries.slice(0, 5) : queries;
+      const effectiveQueries = lean ? [queries[0], queries[1], queries[5], queries[6], queries[7]] : queries;
       const cacheTtlMs = lean ? 7 * 24 * 3_600_000 : 12 * 3_600_000;
       const cacheKey = `nc-scoops-cache:${days}:${effectiveQueries.join("|")}`;
       const cached = (await ctx.store.get(cacheKey)) as { at?: number; payload?: string } | undefined;

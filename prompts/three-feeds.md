@@ -67,6 +67,7 @@ Drop: clinical-trial writeups, earnings dumps, restaurants, generic building per
 
 ZoomInfo scoops search has a hard quirk: **searches without description keywords fail with MCP 500 errors** (date-only and state-only both 500). A 500 is a failed search, never evidence of an empty market. Rules for every feed:
 
+- **Market scope (Operator, Dec 18): pharma/biotech is only part of the market.** Hospitals, cleanrooms, compounding/clinical labs, med-device and research facilities count. Install/decom/lab-move signals (buildouts, flooring/HVAC redos, relocations) are decon door-openers — Agile's wedge. Judge relevance by cleanroom/lab activity, never by pharma label alone.
 - **Facility discovery starts with the local tool `search_nc_facility_scoops`** (deterministic, probe-verified description searches). Filter its results to lab/pharma relevance. Every direct `zi_search_scoops` call also includes `description` keywords — never a bare filter stack.
 - **`state` only with description.** state="NC" alone 500s; with description it works but keys off HQ/person location, missing out-of-state-owned NC plants. Description place keywords are the primary NC mechanism; state is a supplement.
 - **`scoopTypes=["Facilities Relocation / Expansion"]`** is valid but broad (office moves included) — pair with description keywords and filter to lab/pharma sites when scoring.
