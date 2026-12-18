@@ -69,13 +69,13 @@ export const LOCAL_TOOLS: LocalTool[] = [
     parameters: {
       type: "object",
       properties: {
-        days: { type: "number", description: "Lookback window in days (default 90, max 365)." },
+        days: { type: "number", description: "Lookback window in days (default 180 — facility events are infrequent; use 90 only when explicitly asked for a quarter). Max 365." },
         extraKeywords: { type: "array", items: { type: "string" }, description: "Optional extra description keyword phrases to add." },
       },
     },
     async run(ctx, args) {
       if (!ctx.zi) return JSON.stringify({ ok: false, reason: "zoominfo_unavailable" });
-      const days = Math.min(365, Math.max(7, Number(args.days ?? 90) || 90));
+      const days = Math.min(365, Math.max(7, Number(args.days ?? 180) || 180));
       const start = new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 10);
       const queries = [
         "North Carolina expansion",
@@ -134,7 +134,7 @@ export const LOCAL_TOOLS: LocalTool[] = [
         perQuery,
         totalUnique: seen.size,
         results,
-        note: "Raw description-keyword results — filter to lab/pharma facility relevance yourself; drop housing/retail/office noise. A query error is a failed search, not zero signals.",
+        note: "Raw description-keyword results — filter to lab/pharma facility relevance yourself; drop housing/retail/office noise. If nothing qualifies, you MUST list the top 5 nearest results (company, date, one-line snippet) with why each was excluded — never a bare none-found. A query error is a failed search, not zero signals.",
       });
     },
   },
