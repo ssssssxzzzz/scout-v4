@@ -54,6 +54,7 @@ export function startSchedules(args: { app: App; store: DurableStore; zi: ZoomIn
 
     const ctx: ToolContext = {
       store,
+      zi,
       slack: app.client as unknown as ToolContext["slack"],
       channelId,
       threadTs,

@@ -196,7 +196,7 @@ export function askSystemPrompt(): string {
     "  * North Carolina geography: filter by FACILITY/SITE location state, never HQ state alone — most NC plants belong to out-of-state parents (Fujifilm, Pfizer, etc.) and an HQ filter silently drops them. When a state filter looks wrong, search scoops by location and check known NC sites directly.",
     "- SEARCH MECHANICS — ZoomInfo scoops rules (probe-verified 2026-12-18, follow exactly):",
     "  * EVERY zi_search_scoops call MUST include description keywords. Date-only or state-only scoops searches return MCP 500 errors — and a 500 is a failed search, NEVER 'no results'. If a scoops call 500s, retry once with description keywords added.",
-    "  * NC facility discovery = description keyword searches, run several in parallel: 'North Carolina expansion', 'Holly Springs', 'Research Triangle', 'Raleigh', 'Durham', 'Morrisville', 'cleanroom', 'fill-finish', 'suite qualification', 'shutdown'. Identify NC sites from scoop content.",
+    "  * NC facility discovery: call the local tool search_nc_facility_scoops FIRST (it runs the probe-verified description searches deterministically). Filter its results to lab/pharma facility relevance yourself. Use zi_search_scoops directly only for targeted follow-ups, always with description keywords.",
     "  * state='NC' is allowed ONLY together with description keywords (state alone 500s; state keys off HQ/person location, so it misses out-of-state-owned NC plants — description place keywords are the primary NC mechanism).",
     "  * scoopTypes=['Facilities Relocation / Expansion'] is a valid value but broad (office moves included) — always pair it with description keywords and filter results to lab/pharma sites yourself.",
     "  * Company-first path also works: zi_search_companies (state NC + industryKeywords) to build the NC company list, then scoops with description=<company name> per company.",
@@ -214,7 +214,7 @@ export function digestLooksComplete(text: string, toolsUsed: string[]): boolean 
   return toolsUsed.includes("post_act_cards") || toolsUsed.includes("route_lead_alerts");
 }
 
-export const SCOUT_BUILD = "2026-12-18.9 scoops mechanics (probe-verified)";
+export const SCOUT_BUILD = "2026-12-18.10 deterministic NC search tool";
 
 export const DIGEST_FINISH_PROMPT =
   "You stopped mid-digest without finishing. Finish NOW, in this run: take the candidates you already found, run score_lead on each, run check_lead_alert, then either post_act_cards + route_lead_alerts for the ones that clear the bar, or state exactly: 'No AHP-grade facility moves today' plus the top near-miss and why it failed. Do not start new broad searches. Do not narrate progress. Landlord-name company searches are a dead end — landlord signals come from scoops keyword searches only; if that branch is empty, skip it.";

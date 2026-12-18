@@ -19,6 +19,7 @@ import { buildActCardBlocks, actCardFallbackText, type ActCardInput } from "./li
 
 export type ToolContext = {
   store: DurableStore;
+  zi?: import("./zoominfo.ts").ZoomInfoMcp;
   /** Slack WebClient (Bolt app.client) — typed loosely to avoid SDK coupling here. */
   slack: {
     chat: {
@@ -61,6 +62,80 @@ function cardFromArgs(raw: Record<string, unknown>): ActCardInput {
 }
 
 export const LOCAL_TOOLS: LocalTool[] = [
+  {
+    name: "search_nc_facility_scoops",
+    description:
+      "Deterministic NC facility-signal search (probe-verified mechanics). Runs parallel ZoomInfo scoops description-keyword searches for NC pharma/biotech facility moves and returns deduped results with per-query counts. USE THIS FIRST for any North Carolina facility/expansion/shutdown/suite question and for digest facility feeds. Do not hand-roll zi_search_scoops filter stacks for NC facility discovery — they return ZoomInfo 500s or zero.",
+    parameters: {
+      type: "object",
+      properties: {
+        days: { type: "number", description: "Lookback window in days (default 90, max 365)." },
+        extraKeywords: { type: "array", items: { type: "string" }, description: "Optional extra description keyword phrases to add." },
+      },
+    },
+    async run(ctx, args) {
+      if (!ctx.zi) return JSON.stringify({ ok: false, reason: "zoominfo_unavailable" });
+      const days = Math.min(365, Math.max(7, Number(args.days ?? 90) || 90));
+      const start = new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 10);
+      const queries = [
+        "North Carolina expansion",
+        "Holly Springs",
+        "Research Triangle",
+        "Raleigh cleanroom",
+        "Durham biotech",
+        "Morrisville pharmaceutical",
+        "fill-finish North Carolina",
+        "suite qualification",
+        "North Carolina shutdown",
+        "pharmaceutical expansion North Carolina",
+        "Fujifilm Holly Springs",
+        "North Carolina facility",
+        ...(Array.isArray(args.extraKeywords) ? args.extraKeywords.filter((x): x is string => typeof x === "string").slice(0, 4) : []),
+      ];
+      const withTimeout = <T,>(p: Promise<T>, ms: number): Promise<T> =>
+        Promise.race([p, new Promise<T>((_, rej) => setTimeout(() => rej(new Error(`timed out ${ms}ms`)), ms))]);
+      const seen = new Map<string, { company: string; date: string; description: string; query: string }>();
+      const perQuery: Array<{ query: string; returned: number; error?: string }> = [];
+      await Promise.all(
+        queries.map(async (q) => {
+          try {
+            const raw = await withTimeout(
+              ctx.zi!.callTool("search_scoops", { description: q, publishedStartDate: start, pageSize: 25, sort: "-originalPublishedDate" }),
+              40_000,
+            );
+            const parsed = JSON.parse(raw) as Record<string, unknown>;
+            const content = (parsed.content as Array<{ text?: string }> | undefined)?.[0]?.text ?? raw;
+            const inner = JSON.parse(content) as { data?: Array<{ id?: string; attributes?: { company?: { name?: string }; description?: string; originalPublishedDate?: string; publishedDate?: string } }> };
+            const rows = Array.isArray(inner.data) ? inner.data : [];
+            perQuery.push({ query: q, returned: rows.length });
+            for (const r of rows) {
+              const id = String(r.id ?? `${r.attributes?.company?.name ?? ""}:${(r.attributes?.description ?? "").slice(0, 80)}`);
+              if (seen.has(id)) continue;
+              seen.set(id, {
+                company: r.attributes?.company?.name ?? "(unknown)",
+                date: r.attributes?.originalPublishedDate ?? r.attributes?.publishedDate ?? "",
+                description: (r.attributes?.description ?? "").slice(0, 400),
+                query: q,
+              });
+            }
+          } catch (e) {
+            perQuery.push({ query: q, returned: 0, error: e instanceof Error ? e.message.slice(0, 140) : String(e) });
+          }
+        }),
+      );
+      const results = [...seen.values()].sort((a, b) => b.date.localeCompare(a.date)).slice(0, 40);
+      return JSON.stringify({
+        ok: true,
+        windowDays: days,
+        publishedStartDate: start,
+        perQuery,
+        totalUnique: seen.size,
+        results,
+        note: "Raw description-keyword results — filter to lab/pharma facility relevance yourself; drop housing/retail/office noise. A query error is a failed search, not zero signals.",
+      });
+    },
+  },
+
   {
     name: "score_lead",
     description:

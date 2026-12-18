@@ -67,7 +67,7 @@ Drop: clinical-trial writeups, earnings dumps, restaurants, generic building per
 
 ZoomInfo scoops search has a hard quirk: **searches without description keywords fail with MCP 500 errors** (date-only and state-only both 500). A 500 is a failed search, never evidence of an empty market. Rules for every feed:
 
-- **Every `zi_search_scoops` call includes `description` keywords.** NC discovery runs several description searches in parallel: "North Carolina expansion", "Holly Springs", "Research Triangle", "Raleigh", "Durham", "Morrisville", "cleanroom", "fill-finish", "suite qualification", "shutdown". Identify NC sites from scoop content.
+- **Facility discovery starts with the local tool `search_nc_facility_scoops`** (deterministic, probe-verified description searches). Filter its results to lab/pharma relevance. Every direct `zi_search_scoops` call also includes `description` keywords — never a bare filter stack.
 - **`state` only with description.** state="NC" alone 500s; with description it works but keys off HQ/person location, missing out-of-state-owned NC plants. Description place keywords are the primary NC mechanism; state is a supplement.
 - **`scoopTypes=["Facilities Relocation / Expansion"]`** is valid but broad (office moves included) — pair with description keywords and filter to lab/pharma sites when scoring.
 - **Company-first path:** `zi_search_companies` (state NC + industryKeywords) for the NC company list, then scoops with description=<company name>.

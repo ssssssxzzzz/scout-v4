@@ -134,6 +134,7 @@ export function createSlackApp(deps: ScoutDeps): App {
 
     const ctx: ToolContext = {
       store,
+      zi,
       slack: app.client as unknown as ToolContext["slack"],
       channelId: args.channelId,
       threadTs: args.threadTs,
@@ -263,6 +264,7 @@ export function createSlackApp(deps: ScoutDeps): App {
 
     const ctx: ToolContext = {
       store,
+      zi,
       slack: app.client as unknown as ToolContext["slack"],
       channelId: args.channelId,
       threadTs: args.threadTs,
@@ -406,10 +408,29 @@ export function createSlackApp(deps: ScoutDeps): App {
         { label: "G description=Fujifilm (180d)", args: { description: "Fujifilm", publishedStartDate: start180, pageSize: 3 } },
         { label: "H state=NC + locationSearchType=PersonOrHQ (180d)", args: { state: "NC", locationSearchType: "PersonOrHQ", publishedStartDate: start180, pageSize: 3 } },
       ];
+      await args.say({
+        text: "Running probe — 8 raw ZoomInfo searches in parallel, results in under a minute…",
+        ...(args.threadTs ? { thread_ts: args.threadTs } : {}),
+      });
+      const withTimeout = <T,>(p: Promise<T>, ms: number): Promise<T> =>
+        Promise.race([p, new Promise<T>((_, rej) => setTimeout(() => rej(new Error(`timed out after ${ms}ms`)), ms))]);
       const lines: string[] = ["*ZoomInfo scoops probe* (raw counts, no LLM)"];
-      for (const v of variants) {
+      const settled = await Promise.all(
+        variants.map(async (v) => {
+          try {
+            const raw = await withTimeout(zi.callTool("search_scoops", v.args), 30_000);
+            return { v, raw, error: null as string | null };
+          } catch (e) {
+            return { v, raw: "", error: e instanceof Error ? e.message.slice(0, 160) : String(e) };
+          }
+        }),
+      );
+      for (const { v, raw, error } of settled) {
+        if (error) {
+          lines.push(`*${v.label}* → ERROR ${error}`);
+          continue;
+        }
         try {
-          const raw = await zi.callTool("search_scoops", v.args);
           let count = "?";
           let sample = "";
           try {
@@ -424,8 +445,8 @@ export function createSlackApp(deps: ScoutDeps): App {
             sample = raw.replace(/\s+/g, " ").slice(0, 220);
           }
           lines.push(`*${v.label}* → ${count}\n  ${sample}`);
-        } catch (e) {
-          lines.push(`*${v.label}* → ERROR ${e instanceof Error ? e.message.slice(0, 160) : String(e)}`);
+        } catch {
+          lines.push(`*${v.label}* → (unparseable result) ${raw.replace(/\s+/g, " ").slice(0, 160)}`);
         }
       }
       await args.say({ text: lines.join("\n").slice(0, 12000), ...(args.threadTs ? { thread_ts: args.threadTs } : {}) });
