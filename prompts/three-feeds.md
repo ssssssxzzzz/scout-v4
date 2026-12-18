@@ -61,3 +61,13 @@ If the exact topic phrase is missing from the catalog, say so in Slack and use t
 ## Noise cut (all feeds)
 
 Drop: clinical-trial writeups, earnings dumps, restaurants, generic building permits unless the address is a lab/pharma suite, bare HQ-only intent padding, aesthetics/cosmetic HQ intent without a confirmed plant/suite. Prefer scoops over bare intent; leave GTM updates and bulk enrich off until Jacob asks.
+
+
+## Search mechanics (avoid zero-result traps)
+
+ZoomInfo filter combinations silently return zero — a zero-result feed usually means over-filtering, not an empty market. Rules for every feed:
+
+- **Never stack state + industry-code + scoop-type in one query.** Stage it: (1) scoop type + date range + keywords; identify NC sites from scoop content and company locations in the results. (2) If thin, drop keywords, keep type + date. (3) If still thin, search known NC pharma/biotech companies directly and pull their scoops.
+- **Industry:** prefer keywords over industry codes — codes miss CDMOs and subsidiaries.
+- **Dates:** compute from the today date in the system prompt. State the exact range used. A feed that returns zero across a wide window is a filter bug — widen once before concluding the feed is empty.
+- **Geo:** NC site identification comes from the scoop's site/city and the company's locations, not an HQ-state filter (most NC plants belong to out-of-state parents).

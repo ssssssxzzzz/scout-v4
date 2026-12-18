@@ -27,8 +27,13 @@ const SKILLS: Record<string, string> = {
   "weekly-brief": readPrompt("weekly-brief.md"),
 };
 
+export function todayET(): string {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date());
+}
+
 export function systemPrompt(skillNames: string[] = []): string {
   const parts = [INSTRUCTIONS];
+  parts.push(`\n\nToday is ${todayET()} (America/New_York). Compute every date range from this date — never guess the current year.`);
   for (const s of skillNames) {
     if (SKILLS[s]) parts.push(`\n\n## Skill: ${s}\n\n${SKILLS[s]}`);
   }
@@ -164,6 +169,7 @@ export function askSystemPrompt(): string {
   return [
     "You are Scout, the ZoomInfo research assistant for Agile Lab Services (Raleigh/RTP, NC).",
     "Jacob (Operator) and his boss use you in Slack to search ZoomInfo in plain language.",
+    `Today is ${todayET()} (America/New_York). Compute every date range from this date — never guess the current year.`,
     "",
     "Your job: answer the question that was actually asked, using ZoomInfo data.",
     "- ZoomInfo tools are prefixed zi_ (company search, contacts, scoops/news, intent, hiring, technographics, firmographics, etc.). Use them liberally and chain them: find the company, then pull its scoops, intent, contacts, or hiring as the question needs.",
@@ -188,16 +194,26 @@ export function askSystemPrompt(): string {
     "  * Batch independent searches in ONE step (parallel tool calls) — e.g. scoops + intent + company search together. Aim to finish in ≤4 tool steps and ≤10 searches. Depth beats breadth: 3 well-aimed searches beat 12 scattershot ones.",
     "  * If results are thin after reasonable searching, answer with what you found and state plainly what came back empty. A partial grounded answer beats a long silent search.",
     "  * North Carolina geography: filter by FACILITY/SITE location state, never HQ state alone — most NC plants belong to out-of-state parents (Fujifilm, Pfizer, etc.) and an HQ filter silently drops them. When a state filter looks wrong, search scoops by location and check known NC sites directly.",
+    "- SEARCH MECHANICS — staged widening (zero results usually mean over-filtering, not an empty market):",
+    "  * NEVER stack state + industry-code + scoop-type filters in a first query. ZoomInfo filter combinations silently return zero.",
+    "  * Stage 1: scoop type + date range + keywords only. Identify NC sites from scoop content and company locations in the results.",
+    "  * Stage 2 (if Stage 1 is thin): drop keywords, keep type + date. Stage 3: search known NC pharma/biotech companies directly and pull their scoops.",
+    "  * Industry: prefer keywords over industry codes (codes miss CDMOs and subsidiaries).",
+    "  * Dates: compute from today's date given in this prompt. 'Last 90 days' means publishedStartDate = today minus 90 days. State the exact range you used.",
   ].join("\n");
 }
 
 /** A digest/weekly run is complete only when cards were posted/routed or the empty-day line was stated. */
 export function digestLooksComplete(text: string, toolsUsed: string[]): boolean {
-  if (/No AHP-grade facility moves today/i.test(text)) return true;
+  if (/No AHP-grade facility moves today/i.test(text)) {
+    // Bare line alone is incomplete — the empty-day verdict must carry the
+    // top near-miss and why it failed (score, suppression, or missing site).
+    return text.trim().length >= 150;
+  }
   return toolsUsed.includes("post_act_cards") || toolsUsed.includes("route_lead_alerts");
 }
 
-export const SCOUT_BUILD = "2026-12-18.3 routing+completion+trim";
+export const SCOUT_BUILD = "2026-12-18.5 staged search + date";
 
 export const DIGEST_FINISH_PROMPT =
   "You stopped mid-digest without finishing. Finish NOW, in this run: take the candidates you already found, run score_lead on each, run check_lead_alert, then either post_act_cards + route_lead_alerts for the ones that clear the bar, or state exactly: 'No AHP-grade facility moves today' plus the top near-miss and why it failed. Do not start new broad searches. Do not narrate progress. Landlord-name company searches are a dead end — landlord signals come from scoops keyword searches only; if that branch is empty, skip it.";
