@@ -83,6 +83,7 @@ export async function runBriefing(args: {
   timeoutMs?: number;
   history?: Array<{ role: "user" | "assistant"; content: string }>;
   onProgress?: (info: { toolCalls: number; lastTools: string[]; elapsedMs: number }) => void;
+  forceFirstTool?: string;
 }): Promise<RunResult> {
   const maxToolCalls = args.maxToolCalls ?? MAX_TOOL_CALLS;
   const timeoutMs = args.timeoutMs ?? RUN_TIMEOUT_MS;
@@ -125,7 +126,15 @@ export async function runBriefing(args: {
       body: JSON.stringify({
         model: MODEL,
         messages,
-        ...(allowTools ? { tools: defs, tool_choice: "auto" } : {}),
+        ...(allowTools
+          ? {
+              tools: defs,
+              tool_choice:
+                step === 0 && args.forceFirstTool
+                  ? { type: "function", function: { name: args.forceFirstTool } }
+                  : "auto",
+            }
+          : {}),
         max_tokens: MAX_TOKENS,
         temperature: 0.3,
       }),

@@ -273,6 +273,9 @@ export function createSlackApp(deps: ScoutDeps): App {
 
     try {
       let lastProgressAt = 0;
+      const facilityQuestion =
+        /\b(facilit|expansion|shutdown|suite|cleanroom|fill-finish|relocat|decontamination|aHP)\b/i.test(args.text) &&
+        /\b(north carolina|\bNC\b|raleigh|durham|holly springs|morrisville|research triangle|\bRTP\b)/i.test(args.text);
       const result = await runBriefing({
         systemPrompt: askSystemPrompt(),
         userPrompt: args.text,
@@ -281,6 +284,7 @@ export function createSlackApp(deps: ScoutDeps): App {
         maxToolCalls: Number(process.env.SCOUT_ASK_MAX_TOOL_CALLS ?? 15),
         timeoutMs: Number(process.env.SCOUT_ASK_TIMEOUT_MS ?? 300_000),
         history: prior.slice(-12),
+        ...(facilityQuestion ? { forceFirstTool: "search_nc_facility_scoops" } : {}),
         onProgress: ({ toolCalls, elapsedMs }) => {
           const now = Date.now();
           if (!ackTs || now - lastProgressAt < 8_000) return;
@@ -297,11 +301,16 @@ export function createSlackApp(deps: ScoutDeps): App {
       });
       const text = result.text || "No result returned. Check ops channel / logs.";
       await deliver(text);
-      const next = [
-        ...prior,
-        { role: "user" as const, content: args.text.slice(0, 4000) },
-        { role: "assistant" as const, content: text.slice(0, 4000) },
-      ].slice(-12);
+      // History hygiene: never persist failure conclusions — they poison later
+      // runs into repeating "unavailable" without searching (observed Dec 18).
+      const failureAnswer = /unavailable|server error|no matching .* signals found|no .* signals found/i.test(text) && result.toolCalls === 0;
+      const next = failureAnswer
+        ? prior.slice(-12)
+        : [
+            ...prior,
+            { role: "user" as const, content: args.text.slice(0, 4000) },
+            { role: "assistant" as const, content: text.slice(0, 4000) },
+          ].slice(-12);
       await store.put(histKey, next);
       await recordUsage(result.promptTokens, result.completionTokens, result.toolCalls);
       console.log(

@@ -189,6 +189,7 @@ export function askSystemPrompt(): string {
     "- Follow-ups: conversation history is provided. 'That company', 'the second one', 'dig deeper' refer to earlier answers — resolve them from history instead of starting over.",
     "- Formatting for Slack: short paragraphs and bullets, *bold* with single asterisks, no markdown tables. Lead with the answer, then the evidence. Keep it scannable; long result sets: top results first with counts, offer to expand.",
     "- If ZoomInfo tools are unavailable or auth fails, say so in ONE short line and stop. Never fabricate a substitute answer.",
+    "- Conversation history may contain stale or failed earlier answers. For any data question, run FRESH searches — never repeat a prior 'unavailable' or 'no results' conclusion without searching again in this run.",
     "- SPEED AND FINISHING (hard rules):",
     "  * Never end a run with a progress update ('I'm checking…', 'let me look…'). Those are failures. Keep calling tools until you can answer, then answer.",
     "  * Batch independent searches in ONE step (parallel tool calls) — e.g. scoops + intent + company search together. Aim to finish in ≤4 tool steps and ≤10 searches. Depth beats breadth: 3 well-aimed searches beat 12 scattershot ones.",
@@ -214,7 +215,7 @@ export function digestLooksComplete(text: string, toolsUsed: string[]): boolean 
   return toolsUsed.includes("post_act_cards") || toolsUsed.includes("route_lead_alerts");
 }
 
-export const SCOUT_BUILD = "2026-12-18.11 batched scoops calls";
+export const SCOUT_BUILD = "2026-12-18.12 forced NC tool + history hygiene";
 
 export const DIGEST_FINISH_PROMPT =
   "You stopped mid-digest without finishing. Finish NOW, in this run: take the candidates you already found, run score_lead on each, run check_lead_alert, then either post_act_cards + route_lead_alerts for the ones that clear the bar, or state exactly: 'No AHP-grade facility moves today' plus the top near-miss and why it failed. Do not start new broad searches. Do not narrate progress. Landlord-name company searches are a dead end — landlord signals come from scoops keyword searches only; if that branch is empty, skip it.";
