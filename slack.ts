@@ -1,0 +1,521 @@
+/**
+ * Slack Bolt app in Socket Mode (outbound WebSocket — no public URL needed).
+ * Handles: app mentions, DMs, the 1–6 phone menu, Digests-here opt-in,
+ * act-card buttons (Claim/Contacted/Not a fit/Suppress/Prep/Mute/Watch),
+ * and natural-language won/lost via the briefing loop.
+ */
+import { App, type BlockAction, type ButtonAction } from "@slack/bolt";
+import type { DurableStore } from "./lib/durable-store.ts";
+import { claimEvent, claimRunSlot, runsToday, MAX_RUNS_PER_DAY } from "./guard.ts";
+import { runBriefing, LlmNotConfiguredError, ZoomInfoAuthError } from "./llm.ts";
+import { ZoomInfoMcp } from "./zoominfo.ts";
+import { PLAYBOOKS, MENU_TEXT, routeText, isMenuAsk, systemPrompt, morningDigestPrompt, askSystemPrompt } from "./playbooks.ts";
+import { saveLatestBrief, type ToolContext } from "./tools.ts";
+import { DIGEST_TARGET_KV_KEY } from "./lib/digest-target.ts";
+import {
+  ACT_ACTION, decodeActCardValue, buildNotFitReasonBlocks, buildResolvedActCardBlocks,
+  sectionTextFromBlocks, NOT_FIT_REASONS,
+} from "./lib/act-cards.ts";
+import { claimLead, markContacted, markOutcome } from "./lib/lead-state.ts";
+import { addSuppression } from "./lib/suppression.ts";
+import { loadWatchlist, saveWatchlist } from "./lib/watchlist.ts";
+import { loadMuteList, saveMuteList } from "./lib/mute-list.ts";
+import { postOps } from "./lib/ops.ts";
+
+export type ScoutDeps = {
+  store: DurableStore;
+  zi: ZoomInfoMcp;
+};
+
+function menuBlocks(): Record<string, unknown>[] {
+  const btn = (actionId: string, text: string, value: string) => ({
+    type: "button",
+    action_id: actionId,
+    text: { type: "plain_text", text, emoji: false },
+    value,
+  });
+  return [
+    { type: "section", text: { type: "mrkdwn", text: MENU_TEXT } },
+    {
+      type: "actions",
+      block_id: "scout_menu_row1",
+      elements: [
+        btn("scout_menu_1", "1 Facility moves", "1"),
+        btn("scout_menu_2", "2 Competitors", "2"),
+        btn("scout_menu_3", "3 Priority pulse", "3"),
+      ],
+    },
+    {
+      type: "actions",
+      block_id: "scout_menu_row2",
+      elements: [
+        btn("scout_menu_4", "4 Intent spikes", "4"),
+        btn("scout_menu_5", "5 Prep account", "5"),
+        btn("scout_menu_6", "6 Weekly brief", "6"),
+      ],
+    },
+    {
+      type: "actions",
+      block_id: "scout_menu_row3",
+      elements: [btn("scout_digests_here", "Digests here", "digests_here")],
+    },
+  ];
+}
+
+export function createSlackApp(deps: ScoutDeps): App {
+  const app = new App({
+    token: process.env.SLACK_BOT_TOKEN,
+    appToken: process.env.SLACK_APP_TOKEN,
+    socketMode: true,
+  });
+
+  const { store, zi } = deps;
+
+  async function ops(kind: "failure" | "auth_error" | "info", title: string, detail?: string) {
+    await postOps(async () => app.client as never, kind, title, detail).catch(() => undefined);
+  }
+
+
+  // ---- Token usage tracking (daily aggregates in Postgres) ----
+  type DayUsage = { runs: number; promptTokens: number; completionTokens: number; toolCalls: number };
+  const usageKey = (d: Date) => `usage:${d.toISOString().slice(0, 10)}`;
+  async function recordUsage(promptTokens: number, completionTokens: number, toolCalls: number): Promise<void> {
+    const key = usageKey(new Date());
+    const cur = ((await store.get(key)) ?? {}) as Partial<DayUsage>;
+    await store.put(key, {
+      runs: (cur.runs ?? 0) + 1,
+      promptTokens: (cur.promptTokens ?? 0) + promptTokens,
+      completionTokens: (cur.completionTokens ?? 0) + completionTokens,
+      toolCalls: (cur.toolCalls ?? 0) + toolCalls,
+    });
+  }
+  async function usageReport(): Promise<string> {
+    const priceIn = Number(process.env.LLM_PRICE_IN_PER_M ?? 2);
+    const priceOut = Number(process.env.LLM_PRICE_OUT_PER_M ?? 6);
+    const lines: string[] = [];
+    let tRuns = 0, tIn = 0, tOut = 0, tTools = 0;
+    for (let i = 0; i < 7; i++) {
+      const d = new Date(Date.now() - i * 86_400_000);
+      const u = (await store.get(usageKey(d))) as DayUsage | null;
+      if (!u) continue;
+      const cost = (u.promptTokens / 1e6) * priceIn + (u.completionTokens / 1e6) * priceOut;
+      lines.push(`• ${d.toISOString().slice(0, 10)}: ${u.runs} runs, ${u.promptTokens.toLocaleString()} in + ${u.completionTokens.toLocaleString()} out tokens, ${u.toolCalls} tool calls ≈ $${cost.toFixed(2)}`);
+      tRuns += u.runs; tIn += u.promptTokens; tOut += u.completionTokens; tTools += u.toolCalls;
+    }
+    if (lines.length === 0) return "No usage recorded yet — counting starts with the next run after this update deployed.";
+    const totalCost = (tIn / 1e6) * priceIn + (tOut / 1e6) * priceOut;
+    return `*Scout token usage (last 7 days)*\n${lines.join("\n")}\n*Total:* ${tRuns} runs, ${(tIn + tOut).toLocaleString()} tokens, ${tTools} tool calls ≈ *$${totalCost.toFixed(2)}* (at $${priceIn}/$${priceOut} per 1M; xAI console is the billing source of truth). Daily run cap: ${MAX_RUNS_PER_DAY}.`;
+  }
+
+  async function runPlaybook(args: {
+    playbook: number;
+    extra: string;
+    channelId: string;
+    threadTs?: string;
+    userId?: string;
+    say: (msg: Record<string, unknown>) => Promise<unknown>;
+  }): Promise<void> {
+    const slot = await claimRunSlot(store);
+    if (!slot.ok) {
+      await args.say({
+        text: `Scout hit today's run cap (${MAX_RUNS_PER_DAY}). Try again tomorrow, or raise SCOUT_MAX_RUNS_PER_DAY.`,
+        ...(args.threadTs ? { thread_ts: args.threadTs } : {}),
+      });
+      return;
+    }
+
+    await args.say({
+      text: "On it — pulling ZoomInfo signals and scoring against the AHP bar. One run, no spam.",
+      ...(args.threadTs ? { thread_ts: args.threadTs } : {}),
+    });
+
+    const ctx: ToolContext = {
+      store,
+      slack: app.client as unknown as ToolContext["slack"],
+      channelId: args.channelId,
+      threadTs: args.threadTs,
+      userId: args.userId,
+    };
+
+    const isDigest = args.playbook === 0;
+    const pb = isDigest ? null : PLAYBOOKS[args.playbook];
+    const sys = systemPrompt(isDigest ? ["morning-digest", "three-feeds"] : (pb?.skills ?? []));
+    const user = isDigest ? morningDigestPrompt() : pb!.prompt(args.extra);
+
+    try {
+      const result = await runBriefing({ systemPrompt: sys, userPrompt: user, ctx, zi });
+      const text = result.text || "No result returned. Check ops channel / logs.";
+      await saveLatestBrief(store, text);
+      await recordUsage(result.promptTokens, result.completionTokens, result.toolCalls);
+      await args.say({
+        text: text.slice(0, 38000),
+        ...(args.threadTs ? { thread_ts: args.threadTs } : {}),
+      });
+      console.log(
+        `[scout] run ok playbook=${args.playbook} tools=${result.toolCalls} tokens=${result.promptTokens}+${result.completionTokens} runsToday=${await runsToday(store)}`,
+      );
+    } catch (e) {
+      if (e instanceof ZoomInfoAuthError) {
+        await args.say({
+          text: "ZoomInfo auth failed — Scout can't pull live data. The service-account credentials need fixing (ops has the detail). No briefing was invented.",
+          ...(args.threadTs ? { thread_ts: args.threadTs } : {}),
+        });
+        await ops("auth_error", "ZoomInfo auth failed during briefing", e.message);
+        return;
+      }
+      if (e instanceof LlmNotConfiguredError) {
+        await args.say({
+          text: "Scout's LLM key isn't set yet (LLM_API_KEY / LLM_MODEL). Menu and buttons work; briefings need that key.",
+          ...(args.threadTs ? { thread_ts: args.threadTs } : {}),
+        });
+        await ops("failure", "LLM not configured", e.message);
+        return;
+      }
+      const msg = e instanceof Error ? e.message : String(e);
+      await args.say({
+        text: `Scout run failed: ${msg.slice(0, 300)}`,
+        ...(args.threadTs ? { thread_ts: args.threadTs } : {}),
+      });
+      await ops("failure", "Briefing run failed", msg.slice(0, 500));
+    }
+  }
+
+
+  /** Ask mode: open-ended plain-language ZoomInfo research with thread memory. */
+  async function runAsk(args: {
+    text: string;
+    channelId: string;
+    threadTs?: string;
+    userId?: string;
+    say: (msg: Record<string, unknown>) => Promise<unknown>;
+  }): Promise<void> {
+    const slot = await claimRunSlot(store);
+    if (!slot.ok) {
+      await args.say({
+        text: `Scout hit today's run cap (${MAX_RUNS_PER_DAY}). Try again tomorrow, or raise SCOUT_MAX_RUNS_PER_DAY.`,
+        ...(args.threadTs ? { thread_ts: args.threadTs } : {}),
+      });
+      return;
+    }
+
+    const histKey = args.threadTs
+      ? `ask-history:${args.channelId}:${args.threadTs}`
+      : `ask-history:${args.channelId}:${args.userId ?? "anon"}`;
+    const rawHist = await store.get(histKey);
+    const prior = (Array.isArray(rawHist) ? rawHist : []) as Array<{ role: "user" | "assistant"; content: string }>;
+
+    // Ack in place, then edit the ack into the final answer (one message).
+    let ackTs: string | undefined;
+    try {
+      const ack = (await args.say({
+        text: "On it — searching ZoomInfo…",
+        ...(args.threadTs ? { thread_ts: args.threadTs } : {}),
+      })) as { ts?: string } | undefined;
+      ackTs = ack?.ts;
+    } catch { /* ack is best-effort */ }
+
+    const deliver = async (text: string) => {
+      if (ackTs) {
+        try {
+          await app.client.chat.update({ channel: args.channelId, ts: ackTs, text: text.slice(0, 38000) });
+          return;
+        } catch { /* fall through to a fresh message */ }
+      }
+      await args.say({ text: text.slice(0, 38000), ...(args.threadTs ? { thread_ts: args.threadTs } : {}) });
+    };
+
+    const ctx: ToolContext = {
+      store,
+      slack: app.client as unknown as ToolContext["slack"],
+      channelId: args.channelId,
+      threadTs: args.threadTs,
+      userId: args.userId,
+    };
+
+    try {
+      const result = await runBriefing({
+        systemPrompt: askSystemPrompt(),
+        userPrompt: args.text,
+        ctx,
+        zi,
+        maxToolCalls: Number(process.env.SCOUT_ASK_MAX_TOOL_CALLS ?? 25),
+        timeoutMs: Number(process.env.SCOUT_ASK_TIMEOUT_MS ?? 240_000),
+        history: prior.slice(-12),
+      });
+      const text = result.text || "No result returned. Check ops channel / logs.";
+      await deliver(text);
+      const next = [
+        ...prior,
+        { role: "user" as const, content: args.text.slice(0, 4000) },
+        { role: "assistant" as const, content: text.slice(0, 4000) },
+      ].slice(-12);
+      await store.put(histKey, next);
+      await recordUsage(result.promptTokens, result.completionTokens, result.toolCalls);
+      console.log(
+        `[scout] ask ok tools=${result.toolCalls} tokens=${result.promptTokens}+${result.completionTokens} runsToday=${await runsToday(store)}`,
+      );
+    } catch (e) {
+      if (e instanceof ZoomInfoAuthError) {
+        await deliver("ZoomInfo auth failed — Scout can't pull live data. The service-account credentials need fixing (ops has the detail). No answer was invented.");
+        await ops("auth_error", "ZoomInfo auth failed during ask", e.message);
+        return;
+      }
+      if (e instanceof LlmNotConfiguredError) {
+        await deliver("Scout's LLM key isn't set yet (LLM_API_KEY / LLM_MODEL). Menu and buttons work; research answers need that key.");
+        await ops("failure", "LLM not configured", e.message);
+        return;
+      }
+      const msg = e instanceof Error ? e.message : String(e);
+      await deliver(`Scout run failed: ${msg.slice(0, 300)}`);
+      await ops("failure", "Ask run failed", msg.slice(0, 500));
+    }
+  }
+
+  async function handleText(args: {
+    text: string;
+    channelId: string;
+    threadTs?: string;
+    userId?: string;
+    say: (msg: Record<string, unknown>) => Promise<unknown>;
+  }): Promise<void> {
+    const text = args.text.replace(/<@[^>]+>/g, "").trim();
+
+    if (/send morning digests here/i.test(text)) {
+      await store.put(DIGEST_TARGET_KV_KEY, {
+        channelId: args.channelId,
+        ...(args.userId ? { userId: args.userId } : {}),
+        setAt: new Date().toISOString(),
+      });
+      await args.say({
+        text: "Digests here — weekday morning digest (≈7am ET) will post in this chat. Monday weekly ≈8am ET also runs.",
+        ...(args.threadTs ? { thread_ts: args.threadTs } : {}),
+      });
+      return;
+    }
+
+    if (/schedules?|when do you (fire|run)|only monday/i.test(text)) {
+      const { parseDigestTarget, digestTargetFromEnv } = await import("./lib/digest-target.ts");
+      const armed = (parseDigestTarget(await store.get(DIGEST_TARGET_KV_KEY)) ?? digestTargetFromEnv()) !== null;
+      await args.say({
+        text:
+          `Two schedules:\n• Weekday morning digest — Mon–Fri ≈7am ET (Slack delivery ${armed ? "*armed*" : "*not armed yet* — say `send morning digests here`"})\n• Monday weekly brief — ≈8am ET\nYou can also DM \`morning digest\` or \`weekly brief\` any time.`,
+        ...(args.threadTs ? { thread_ts: args.threadTs } : {}),
+      });
+      return;
+    }
+
+    if (/^(usage|tokens?|spend|cost)\b/i.test(text)) {
+      await args.say({
+        text: await usageReport(),
+        ...(args.threadTs ? { thread_ts: args.threadTs } : {}),
+      });
+      return;
+    }
+
+    if (isMenuAsk(text)) {
+      await args.say({
+        text: MENU_TEXT,
+        blocks: menuBlocks(),
+        ...(args.threadTs ? { thread_ts: args.threadTs } : {}),
+      });
+      return;
+    }
+
+    const routed = routeText(text);
+    if (routed) {
+      await runPlaybook({
+        playbook: routed.playbook,
+        extra: routed.extra,
+        channelId: args.channelId,
+        threadTs: args.threadTs,
+        userId: args.userId,
+        say: args.say,
+      });
+      return;
+    }
+
+    // Plain-language question -> Ask mode (open ZoomInfo research).
+    await runAsk({
+      text,
+      channelId: args.channelId,
+      threadTs: args.threadTs,
+      userId: args.userId,
+      say: args.say,
+    });
+  }
+
+  app.event("app_mention", async ({ event, say }) => {
+    const fresh = await claimEvent(store, (event as { event_id?: string }).event_id ?? event.ts);
+    if (!fresh) return;
+    await handleText({
+      text: event.text ?? "",
+      channelId: event.channel,
+      threadTs: event.thread_ts,
+      userId: event.user,
+      say: async (m) => say(m as never),
+    });
+  });
+
+  app.message(async ({ message, say }) => {
+    const m = message as {
+      subtype?: string; bot_id?: string; channel_type?: string;
+      text?: string; channel: string; ts: string; thread_ts?: string; user?: string;
+      event_id?: string;
+    };
+    if (m.subtype || m.bot_id) return;
+    if (m.channel_type !== "im") return; // DMs only; channels use @mention
+    const fresh = await claimEvent(store, m.event_id ?? m.ts);
+    if (!fresh) return;
+    await handleText({
+      text: m.text ?? "",
+      channelId: m.channel,
+      threadTs: m.thread_ts,
+      userId: m.user,
+      say: async (msg) => say(msg as never),
+    });
+  });
+
+  // Menu buttons
+  for (let n = 1; n <= 6; n++) {
+    app.action(`scout_menu_${n}`, async ({ ack, body, client }) => {
+      await ack();
+      const b = body as BlockAction;
+      const channelId = b.channel?.id ?? "";
+      const threadTs = b.message?.ts;
+      const say = async (m: Record<string, unknown>) =>
+        client.chat.postMessage({ channel: channelId, ...m } as never);
+      if (n === 5) {
+        await say({ text: "Prep which account? Reply `prep <company>` (e.g. `prep Fujifilm Holly Springs`).", ...(threadTs ? { thread_ts: threadTs } : {}) });
+        return;
+      }
+      await runPlaybook({
+        playbook: n, extra: "", channelId, threadTs,
+        userId: b.user?.id, say,
+      });
+    });
+  }
+
+  app.action("scout_digests_here", async ({ ack, body, client }) => {
+    await ack();
+    const b = body as BlockAction;
+    const channelId = b.channel?.id ?? "";
+    await store.put(DIGEST_TARGET_KV_KEY, {
+      channelId,
+      ...(b.user?.id ? { userId: b.user.id } : {}),
+      setAt: new Date().toISOString(),
+    });
+    await client.chat.postMessage({ channel: channelId, text: "Digests here — weekday morning digest (≈7am ET) will post in this chat.", ...(b.message?.ts ? { thread_ts: b.message.ts } : {}) });
+  });
+
+  // Act-card buttons
+  app.action(/scout_(claim|contacted|not_fit|suppress|prep|mute|watch|not_fit_reason)/, async ({ ack, body, client }) => {
+    await ack();
+    const b = body as BlockAction;
+    const action = b.actions[0] as ButtonAction;
+    const value = decodeActCardValue(action.value ?? "");
+    const company = value.c;
+    const channelId = b.channel?.id ?? "";
+    const messageTs = b.message?.ts ?? "";
+    const userId = b.user?.id ?? "";
+    const bodyText = sectionTextFromBlocks(b.message?.blocks as unknown[] | undefined) || `*${company}*`;
+
+    const updateCard = async (statusNote: string) => {
+      if (!channelId || !messageTs) return;
+      await client.chat.update({
+        channel: channelId,
+        ts: messageTs,
+        text: bodyText,
+        blocks: buildResolvedActCardBlocks({ bodyText, statusNote }) as never,
+      }).catch(() => undefined);
+    };
+
+    try {
+      switch (action.action_id) {
+        case ACT_ACTION.claim: {
+          const r = await claimLead(store, {
+            company, signalType: value.s, lane: value.l,
+            ownerSlackId: userId, channelId, messageTs,
+          });
+          await updateCard(
+            r.ok
+              ? `Claimed by <@${userId}>${r.idempotent ? " (already yours)" : ""}.`
+              : r.reason === "owned_by_other"
+                ? `Already owned by <@${r.priorOwner ?? "another user"}>.`
+                : `Claim not applied (${r.reason ?? r.record.status}).`,
+          );
+          break;
+        }
+        case ACT_ACTION.contacted: {
+          const r = await markContacted(store, {
+            company, signalType: value.s, ownerSlackId: userId, channelId, messageTs,
+          });
+          await updateCard(r.ok ? `Contacted — marked by <@${userId}>.` : `Contacted not applied (${r.reason ?? r.record.status}).`);
+          break;
+        }
+        case ACT_ACTION.notFit: {
+          if (channelId && messageTs) {
+            await client.chat.update({
+              channel: channelId, ts: messageTs, text: bodyText,
+              blocks: buildNotFitReasonBlocks({ company, signalType: value.s, lane: value.l, bodyText }) as never,
+            }).catch(() => undefined);
+          }
+          break;
+        }
+        case ACT_ACTION.notFitReason: {
+          const reasonLabel = NOT_FIT_REASONS.find((r) => r.id === value.r)?.label ?? "Not a fit";
+          await markOutcome(store, {
+            company, signalType: value.s, status: "not_fit",
+            reason: reasonLabel, expDays: 90, ownerSlackId: userId, channelId, messageTs,
+          });
+          await addSuppression(store, {
+            company, signalType: value.s,
+            reason: `not_fit: ${reasonLabel}`,
+            expiresAt: new Date(Date.now() + 90 * 24 * 60 * 60 * 1000).toISOString(),
+          });
+          await updateCard(`Not a fit (${reasonLabel}) — suppressed for 90 days.`);
+          break;
+        }
+        case ACT_ACTION.suppress: {
+          await markOutcome(store, {
+            company, signalType: value.s, status: "suppressed",
+            reason: "suppressed from Slack", ownerSlackId: userId, channelId, messageTs,
+          });
+          await addSuppression(store, { company, signalType: value.s, reason: "suppressed from Slack" });
+          await updateCard("Suppressed — Scout will not re-alert this company/signal.");
+          break;
+        }
+        case ACT_ACTION.mute: {
+          const ml = await loadMuteList(store);
+          if (!ml.terms.includes(company)) ml.terms.push(company);
+          await saveMuteList(store, ml);
+          await client.chat.postMessage({ channel: channelId, thread_ts: messageTs, text: `Muted *${company}* — added to the mute list.` }).catch(() => undefined);
+          break;
+        }
+        case ACT_ACTION.watch: {
+          const wl = await loadWatchlist(store);
+          if (!wl.priority.includes(company)) wl.priority.push(company);
+          await saveWatchlist(store, wl);
+          await client.chat.postMessage({ channel: channelId, thread_ts: messageTs, text: `Added *${company}* to the priority watchlist.` }).catch(() => undefined);
+          break;
+        }
+        case ACT_ACTION.prep: {
+          await client.chat.postMessage({ channel: channelId, thread_ts: messageTs, text: `Prepping *${company}*…` }).catch(() => undefined);
+          await runPlaybook({
+            playbook: 5, extra: company, channelId, threadTs: messageTs, userId,
+            say: async (m) => client.chat.postMessage({ channel: channelId, ...m } as never),
+          });
+          break;
+        }
+      }
+    } catch (e) {
+      await ops("failure", `Act-card action ${action.action_id} failed`, e instanceof Error ? e.message : String(e));
+    }
+  });
+
+  app.error(async (error) => {
+    console.error("[scout] Bolt error:", error);
+    await ops("failure", "Slack Bolt error", error instanceof Error ? error.message : String(error));
+  });
+
+  return app;
+}

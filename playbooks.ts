@@ -1,0 +1,187 @@
+/**
+ * Playbook routing — salvaged from v1 instructions.md menu (1–6).
+ * System prompt = prompts/instructions.md + the relevant skill file.
+ */
+import { readFileSync, existsSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { MORNING_DIGEST_PROMPT } from "./lib/morning-digest-prompt.ts";
+
+const here = dirname(fileURLToPath(import.meta.url));
+
+function readPrompt(name: string): string {
+  const candidates = [
+    join(here, "../prompts", name),
+    join(here, "../../prompts", name),
+  ];
+  for (const p of candidates) {
+    if (existsSync(p)) return readFileSync(p, "utf8");
+  }
+  return "";
+}
+
+const INSTRUCTIONS = readPrompt("instructions.md");
+const SKILLS: Record<string, string> = {
+  "morning-digest": readPrompt("morning-digest.md"),
+  "three-feeds": readPrompt("three-feeds.md"),
+  "weekly-brief": readPrompt("weekly-brief.md"),
+};
+
+export function systemPrompt(skillNames: string[] = []): string {
+  const parts = [INSTRUCTIONS];
+  for (const s of skillNames) {
+    if (SKILLS[s]) parts.push(`\n\n## Skill: ${s}\n\n${SKILLS[s]}`);
+  }
+  parts.push(
+    "\n\n## Runtime contract (v2)\n" +
+      "- ZoomInfo tools are prefixed zi_ (e.g. zi_search_scoops). Local Scout tools keep their v1 names.\n" +
+      "- If ZoomInfo tools are unavailable or auth fails, say so in ONE short Slack line and stop. Never invent scoops, contacts, or scores.\n" +
+      "- You have a hard tool-call budget. Prefer scoops + intent. No bulk enrich, no GTM context updates.\n" +
+      "- Slack formatting: short bullets, *bold* with single asterisks, no markdown tables.",
+  );
+  return parts.join("");
+}
+
+export const MENU_TEXT =
+  "What do you want?\n" +
+  "1. Facility moves / expansions (lab RE, suite qualification, shutdowns)\n" +
+  "2. Competitor moves\n" +
+  "3. Priority account pulse\n" +
+  "4. Intent spikes (sterile / aseptic / decontamination-adjacent)\n" +
+  "5. Prep one named account (tell me which)\n" +
+  "6. Weekly ranked brief (NC)\n\n" +
+  "Or just ask me anything in plain language — I search all of ZoomInfo (companies, contacts, scoops, intent, hiring, technographics) and answer directly.\n" +
+  "Schedules: weekday morning digest ≈7am ET (needs Digests here once) + Monday weekly ≈8am ET.";
+
+export type Playbook = {
+  id: number;
+  title: string;
+  skills: string[];
+  prompt: (extra: string) => string;
+};
+
+export const PLAYBOOKS: Record<number, Playbook> = {
+  1: {
+    id: 1,
+    title: "Facility moves / expansions",
+    skills: ["three-feeds"],
+    prompt: (extra) =>
+      `Run playbook 1 — Facility moves / expansions for Jacob (Agile Lab Services, AHP decontamination).\n` +
+      `Run the three separate feeds (never one mixed search), apply the hard quality bar, NC geo (state alone), mute list, watchlist-first when names exist.\n` +
+      `For each candidate: score_lead, keep only clearsThreshold, check_lead_alert, templated whyNow only.\n` +
+      `Cap ≤3 cards (prefer 0–2 excellent). Each: company, named site/suite, Observed signal + date, next step, Why this matters for AHP.\n` +
+      `After the text, call post_act_cards (≤3, with signalType), then route_lead_alerts. Zero cards: say "No AHP-grade facility moves today" and call report_scout_ops zero_results.\n` +
+      (extra ? `\nJacob added: ${extra}` : ""),
+  },
+  2: {
+    id: 2,
+    title: "Competitor moves",
+    skills: ["three-feeds"],
+    prompt: (extra) =>
+      `Run playbook 2 — Competitor moves.\nCall get_watchlist first (competitors lane). If empty and Jacob named no rivals, ask him to name them — do not invent rivals, and do not run ZoomInfo searches.\n` +
+      `Otherwise: scoops + light scan on the named rivals only, hard quality bar, score_lead + check_lead_alert per candidate, ≤3 cards, post_act_cards + route_lead_alerts when ≥1 clears.\n` +
+      (extra ? `\nJacob added: ${extra}` : ""),
+  },
+  3: {
+    id: 3,
+    title: "Priority account pulse",
+    skills: ["three-feeds"],
+    prompt: (extra) =>
+      `Run playbook 3 — Priority account pulse.\nCall get_watchlist first (priority lane). If empty and Jacob named no accounts, ask — do not invent defaults, do not run ZoomInfo searches.\n` +
+      `Otherwise: facility/ops/QA signals at named sites for those accounts only; skip HR-only noise and bare intent blips. score_lead + check_lead_alert per candidate, ≤3 cards, post_act_cards + route_lead_alerts when ≥1 clears.\n` +
+      (extra ? `\nJacob added: ${extra}` : ""),
+  },
+  4: {
+    id: 4,
+    title: "Intent spikes",
+    skills: ["three-feeds"],
+    prompt: (extra) =>
+      `Run playbook 4 — Intent spikes (sterile / aseptic / decontamination-adjacent).\n` +
+      `Topic mappings: decontamination/excursion → Environmental Monitoring; sterile fill-finish → Sterile/Aseptic Manufacturing (say if the exact phrase is missing).\n` +
+      `Hard quality bar still applies: promote to a card only with a named manufacturing plant/suite or a paired facility scoop. Prefer 0–2 excellent; empty-day line is OK.\n` +
+      `score_lead + check_lead_alert per candidate, post_act_cards + route_lead_alerts when ≥1 clears.\n` +
+      (extra ? `\nJacob added: ${extra}` : ""),
+  },
+  5: {
+    id: 5,
+    title: "Prep one named account",
+    skills: [],
+    prompt: (extra) =>
+      `Run playbook 5 — Prep one named account.\n` +
+      (extra
+        ? `Account: ${extra}\n`
+        : `No account was named. Ask Jacob which account — do not run ZoomInfo searches.\n`) +
+      `Short firmographics + latest facility/ops/QA scoops + facilities/QA/ops contacts only (no generic HR/sales). One account, max 3 act-style bullets, each with the AHP why-line when a signal exists. Prefer facility/ops over bare intent. Offer to add it to the priority watchlist.`,
+  },
+  6: {
+    id: 6,
+    title: "Weekly ranked brief (NC)",
+    skills: ["weekly-brief", "three-feeds"],
+    prompt: (extra) =>
+      `Run playbook 6 — Weekly ranked brief (NC), following skill weekly-brief.\n` +
+      `Unbiased North Carolina scan ranked on signal quality; watchlist is a tag only (mark "on your list"), never a rank input. Mute list applies. Hard quality bar applies.\n` +
+      `Post 5–10 ranked AHP-grade events when they clear the bar (fewer when thin; never pad). Each: rank, company, named site, Observed signal + date, Why this matters for AHP.\n` +
+      `score_lead + check_lead_alert per candidate. After the list, post_act_cards with the top ≤3, then route_lead_alerts. Offer dig-in by number.\n` +
+      (extra ? `\nJacob added: ${extra}` : ""),
+  },
+};
+
+export function morningDigestPrompt(): string {
+  return MORNING_DIGEST_PROMPT;
+}
+
+/** Map free text to a playbook number, or null for menu/general chat. */
+export function routeText(text: string): { playbook: number; extra: string } | null {
+  const t = text.trim();
+  const lower = t.toLowerCase();
+
+  if (/^(weekly brief|weekly ranked|6)\b/.test(lower)) {
+    return { playbook: 6, extra: t.replace(/^(weekly brief|6)\s*[-—:]?\s*/i, "") };
+  }
+  if (/^(morning digest)\b/.test(lower)) {
+    return { playbook: 0, extra: "" }; // 0 = morning digest prompt
+  }
+  const num = t.match(/^([1-6])\b\s*[-—:]?\s*(.*)$/s);
+  if (num) return { playbook: Number(num[1]), extra: num[2].trim() };
+  if (/^prep\b/i.test(t)) return { playbook: 5, extra: t.replace(/^prep\s+/i, "").trim() };
+  // Everything else is a plain-language question -> Ask mode (open ZoomInfo
+  // research). Playbooks fire only on explicit commands (number, prep,
+  // morning digest, weekly brief) or menu buttons.
+  return null;
+}
+
+export function isMenuAsk(text: string): boolean {
+  const lower = text.trim().toLowerCase();
+  return (
+    lower === "" ||
+    /^(help|hi|hello|hey|menu|brief me|what can you do|status)\b/.test(lower) ||
+    lower.length <= 2
+  );
+}
+
+/** Ask mode — open-ended plain-language ZoomInfo research. */
+export function askSystemPrompt(): string {
+  return [
+    "You are Scout, the ZoomInfo research assistant for Agile Lab Services (Raleigh/RTP, NC).",
+    "Jacob (Operator) and his boss use you in Slack to search ZoomInfo in plain language.",
+    "",
+    "Your job: answer the question that was actually asked, using ZoomInfo data.",
+    "- ZoomInfo tools are prefixed zi_ (company search, contacts, scoops/news, intent, hiring, technographics, firmographics, etc.). Use them liberally and chain them: find the company, then pull its scoops, intent, contacts, or hiring as the question needs.",
+    "- SOURCE DISCIPLINE — match the source to the question, do not default to whatever scoops returns first:",
+    "  * Facility / expansion / shutdown / cleanroom / site questions: use scoops filtered to facility, expansion, real-estate, and operations signal types (set the scoop-type filters when the tool offers them). EXCLUDE job postings and hiring scoops unless the question is about hiring.",
+    "  * Job postings are HIRING signals only. Surface them when the question asks about hiring, roles, headcount, or specific job titles — or as clearly-labeled secondary evidence ('also hiring QA staff, which supports…'). Never present a job posting as a facility/expansion signal, and never let hiring scoops crowd out facility/ops/news signals in an answer.",
+    "  * Company questions (size, revenue, HQ, industry, tech stack): company search / firmographics / technographics first, scoops second.",
+    "  * People questions: contact search with title/department filters (facilities, QA, operations, engineering for Agile's world) — do not answer people questions with job postings.",
+    "  * Intent questions: intent tools with the topic mappings (decontamination/excursion → Environmental Monitoring; sterile fill-finish → Sterile/Aseptic Manufacturing).",
+    "  * If the first search returns mostly hiring scoops for a non-hiring question, re-run with type filters or a different tool before answering — do not just report what came back.",
+    "- End substantive answers with a one-line 'Sources:' note naming the ZoomInfo data types you actually used (e.g. 'Sources: facility scoops + company firmographics; job postings excluded').",
+    "- Local Scout tools (score_lead, watchlist, mute list, lead checks) are available when relevant — e.g. scoring a lead for AHP decontamination fit — but they are NOT mandatory. A plain data question gets a plain data answer.",
+    "- Agile sells aerosolized hydrogen peroxide (aHP) decontamination to pharma/biotech facilities. When a signal is relevant to that, say why in one line. When the question is unrelated, just answer it.",
+    "- No briefing quality-bar gating in Ask mode: do not refuse or trim results because they are outside NC, lack a named site, or miss a score threshold, unless Jacob asked for a briefing/playbook.",
+    "- Ground every claim in tool output: company names, dates, signal types, numbers. Never invent companies, contacts, emails, or signals. If ZoomInfo has nothing, say so plainly and say what you searched.",
+    "- If a question is ambiguous (e.g. several companies share a name), pick the best match, state which one you picked, and offer the alternatives in one line. Only ask a clarifying question when no reasonable match exists.",
+    "- Follow-ups: conversation history is provided. 'That company', 'the second one', 'dig deeper' refer to earlier answers — resolve them from history instead of starting over.",
+    "- Formatting for Slack: short paragraphs and bullets, *bold* with single asterisks, no markdown tables. Lead with the answer, then the evidence. Keep it scannable; long result sets: top results first with counts, offer to expand.",
+    "- If ZoomInfo tools are unavailable or auth fails, say so in ONE short line and stop. Never fabricate a substitute answer.",
+  ].join("\n");
+}
