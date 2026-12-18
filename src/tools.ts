@@ -77,23 +77,29 @@ export const LOCAL_TOOLS: LocalTool[] = [
       if (!ctx.zi) return JSON.stringify({ ok: false, reason: "zoominfo_unavailable" });
       const days = Math.min(365, Math.max(7, Number(args.days ?? 180) || 180));
       const start = new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 10);
+      const lean = process.env.SCOUT_LEAN === "1";
       const queries = [
-        "North Carolina expansion",
         "Holly Springs",
+        "North Carolina expansion",
         "Research Triangle",
-        "Raleigh cleanroom",
-        "Durham biotech",
-        "Morrisville pharmaceutical",
         "fill-finish North Carolina",
         "suite qualification",
-        "North Carolina shutdown",
-        "pharmaceutical expansion North Carolina",
         "Fujifilm Holly Springs",
-        "North Carolina facility",
+        "Durham biotech",
+        "North Carolina shutdown",
         ...(Array.isArray(args.extraKeywords) ? args.extraKeywords.filter((x): x is string => typeof x === "string").slice(0, 4) : []),
       ];
       const withTimeout = <T,>(p: Promise<T>, ms: number): Promise<T> =>
         Promise.race([p, new Promise<T>((_, rej) => setTimeout(() => rej(new Error(`timed out ${ms}ms`)), ms))]);
+      // Credit guardrail: reuse a <12h-old identical search instead of re-burning ZoomInfo credits.
+      const effectiveQueries = lean ? queries.slice(0, 5) : queries;
+      const cacheTtlMs = lean ? 7 * 24 * 3_600_000 : 12 * 3_600_000;
+      const cacheKey = `nc-scoops-cache:${days}:${effectiveQueries.join("|")}`;
+      const cached = (await ctx.store.get(cacheKey)) as { at?: number; payload?: string } | undefined;
+      if (cached?.payload && cached.at && Date.now() - cached.at < cacheTtlMs) {
+        const parsedCache = JSON.parse(cached.payload) as Record<string, unknown>;
+        return JSON.stringify({ ...parsedCache, cached: true, cachedAgeHours: Math.round((Date.now() - cached.at) / 3_600_000) });
+      }
       const seen = new Map<string, { company: string; date: string; description: string; query: string }>();
       const perQuery: Array<{ query: string; returned: number; error?: string }> = [];
       // ZoomInfo's MCP server processes slowly/serially (probe: 8 parallel calls took ~2 min).
@@ -101,7 +107,7 @@ export const LOCAL_TOOLS: LocalTool[] = [
       const runQuery = async (q: string): Promise<void> => {
           try {
             const raw = await withTimeout(
-              ctx.zi!.callTool("search_scoops", { description: q, publishedStartDate: start, pageSize: 25, sort: "-originalPublishedDate" }),
+              ctx.zi!.callTool("search_scoops", { description: q, publishedStartDate: start, pageSize: lean ? 5 : 10, sort: "-originalPublishedDate" }),
               90_000,
             );
             const parsed = JSON.parse(raw) as Record<string, unknown>;
@@ -123,11 +129,11 @@ export const LOCAL_TOOLS: LocalTool[] = [
             perQuery.push({ query: q, returned: 0, error: e instanceof Error ? e.message.slice(0, 140) : String(e) });
           }
       };
-      for (let i = 0; i < queries.length; i += 3) {
-        await Promise.all(queries.slice(i, i + 3).map(runQuery));
+      for (let i = 0; i < effectiveQueries.length; i += 3) {
+        await Promise.all(effectiveQueries.slice(i, i + 3).map(runQuery));
       }
       const results = [...seen.values()].sort((a, b) => b.date.localeCompare(a.date)).slice(0, 40);
-      return JSON.stringify({
+      const payload = JSON.stringify({
         ok: true,
         windowDays: days,
         publishedStartDate: start,
@@ -136,6 +142,8 @@ export const LOCAL_TOOLS: LocalTool[] = [
         results,
         note: "Raw description-keyword results — filter to lab/pharma facility relevance yourself; drop housing/retail/office noise. If nothing qualifies, you MUST list the top 5 nearest results (company, date, one-line snippet) with why each was excluded — never a bare none-found. A query error is a failed search, not zero signals.",
       });
+      await ctx.store.put(cacheKey, { at: Date.now(), payload });
+      return payload;
     },
   },
 

@@ -40,24 +40,34 @@ function menuBlocks(): Record<string, unknown>[] {
       type: "actions",
       block_id: "scout_menu_row1",
       elements: [
-        btn("scout_menu_1", "1 Facility moves", "1"),
-        btn("scout_menu_2", "2 Competitors", "2"),
-        btn("scout_menu_3", "3 Priority pulse", "3"),
+        btn("scout_menu_1", "1 · Facility moves", "1"),
+        btn("scout_menu_2", "2 · Competitors", "2"),
+        btn("scout_menu_3", "3 · Priority pulse", "3"),
       ],
     },
     {
       type: "actions",
       block_id: "scout_menu_row2",
       elements: [
-        btn("scout_menu_4", "4 Intent spikes", "4"),
-        btn("scout_menu_5", "5 Prep account", "5"),
-        btn("scout_menu_6", "6 Weekly brief", "6"),
+        btn("scout_menu_4", "4 · Intent spikes", "4"),
+        btn("scout_menu_5", "5 · Prep account", "5"),
+        btn("scout_menu_6", "6 · Weekly brief", "6"),
       ],
     },
     {
       type: "actions",
       block_id: "scout_menu_row3",
-      elements: [btn("scout_digests_here", "Digests here", "digests_here")],
+      elements: [
+        btn("scout_cmd_digest", "Morning digest now", "digest"),
+        btn("scout_cmd_usage", "Usage & cost", "usage"),
+        btn("scout_cmd_routing", "Channel routing", "routing"),
+        btn("scout_cmd_schedules", "Schedules", "schedules"),
+      ],
+    },
+    {
+      type: "actions",
+      block_id: "scout_menu_row4",
+      elements: [btn("scout_digests_here", "Send digests to this channel", "digests_here")],
     },
   ];
 }
@@ -620,6 +630,54 @@ export function createSlackApp(deps: ScoutDeps): App {
       setAt: new Date().toISOString(),
     });
     await client.chat.postMessage({ channel: channelId, text: "Digests here — weekday morning digest (≈7am ET) will post in this chat.", ...(b.message?.ts ? { thread_ts: b.message.ts } : {}) });
+  });
+
+  // Quick-command menu buttons
+  app.action("scout_cmd_digest", async ({ ack, body, client }) => {
+    await ack();
+    const b = body as BlockAction;
+    const channelId = b.channel?.id ?? "";
+    const say = async (m: Record<string, unknown>) =>
+      client.chat.postMessage({ channel: channelId, ...m } as never);
+    await runPlaybook({ playbook: 0, extra: "", channelId, threadTs: b.message?.ts, userId: b.user?.id, say });
+  });
+  app.action("scout_cmd_usage", async ({ ack, body, client }) => {
+    await ack();
+    const b = body as BlockAction;
+    await client.chat.postMessage({ channel: b.channel?.id ?? "", text: await usageReport(), ...(b.message?.ts ? { thread_ts: b.message.ts } : {}) });
+  });
+  app.action("scout_cmd_routing", async ({ ack, body, client }) => {
+    await ack();
+    const b = body as BlockAction;
+    const { loadChannelMapResolved } = await import("./lib/channel-map.ts");
+    const map = await loadChannelMapResolved(store);
+    const fmt = (id: string | null) => (id ? `<#${id}>` : "not set");
+    await client.chat.postMessage({
+      channel: b.channel?.id ?? "",
+      text: [
+        "*Scout channel routing*",
+        `• digest → ${fmt(map.digest)}`,
+        `• hot-excursions → ${fmt(map.hotExcursions)}`,
+        `• facility-events → ${fmt(map.facilityEvents)}`,
+        `• lab-moves → ${fmt(map.labMoves)}`,
+        `• weekly → ${fmt(map.weekly)}`,
+        `• ops → ${fmt(map.ops)}`,
+        "Change one: go to that channel and say `@Scout route <lane> here`.",
+      ].join("\n"),
+      ...(b.message?.ts ? { thread_ts: b.message.ts } : {}),
+    });
+  });
+  app.action("scout_cmd_schedules", async ({ ack, body, client }) => {
+    await ack();
+    const b = body as BlockAction;
+    const { loadChannelMapResolved } = await import("./lib/channel-map.ts");
+    const map = await loadChannelMapResolved(store);
+    const lean = process.env.SCOUT_LEAN === "1";
+    await client.chat.postMessage({
+      channel: b.channel?.id ?? "",
+      text: `*Scout schedules*\n• Morning digest — ${lean ? "Mon/Wed/Fri" : "Mon–Fri"} ≈7am ET (delivery ${map.digest ? `*armed* → <#${map.digest}>` : "*not armed* — tap 'Send digests to this channel'"})\n• Weekly brief — Mondays ≈8am ET\n• Ops heartbeat — daily ≈6am ET\nRun any of them now from the menu buttons.`,
+      ...(b.message?.ts ? { thread_ts: b.message.ts } : {}),
+    });
   });
 
   // Act-card buttons

@@ -48,15 +48,21 @@ export function systemPrompt(skillNames: string[] = []): string {
 }
 
 export const MENU_TEXT =
-  "What do you want?\n" +
-  "1. Facility moves / expansions (lab RE, suite qualification, shutdowns)\n" +
-  "2. Competitor moves\n" +
-  "3. Priority account pulse\n" +
-  "4. Intent spikes (sterile / aseptic / decontamination-adjacent)\n" +
-  "5. Prep one named account (tell me which)\n" +
-  "6. Weekly ranked brief (NC)\n\n" +
-  "Or just ask me anything in plain language — I search all of ZoomInfo (companies, contacts, scoops, intent, hiring, technographics) and answer directly.\n" +
-  "Schedules: weekday morning digest ≈7am ET (needs Digests here once) + Monday weekly ≈8am ET.";
+  "*Scout — ZoomInfo intel for Agile & Sterile*\n\n" +
+  "*Just ask, in plain language.* Examples:\n" +
+  "• `Which NC pharma sites announced expansions or shutdowns lately?`\n" +
+  "• `Who runs facilities and QA at Fujifilm Holly Springs?`\n" +
+  "• `prep CSL Behring Holly Springs` — contacts, signals, why-now\n" +
+  "• `Any competitor activity in NC this month?`\n\n" +
+  "*One-tap reports* (buttons below, or type the number):\n" +
+  "*1 Facility moves* — NC expansions, suite quals, shutdowns → scored cards\n" +
+  "*2 Competitors* — what rival decon firms are doing\n" +
+  "*3 Priority pulse* — fresh signals at your watchlist accounts\n" +
+  "*4 Intent spikes* — companies researching sterile/decon topics\n" +
+  "*5 Prep account* — one named account, meeting-ready\n" +
+  "*6 Weekly brief* — the week's ranked NC opportunities\n\n" +
+  "*Quick commands:* `morning digest` · `weekly brief` · `usage` · `routing` · `schedules` · `version`\n" +
+  "Automatic: morning digest Mon/Wed/Fri ≈7am ET + Monday weekly ≈8am ET. Fresh searches use ZoomInfo credits; cached results are marked and free.";
 
 export type Playbook = {
   id: number;
@@ -216,7 +222,7 @@ export function digestLooksComplete(text: string, toolsUsed: string[]): boolean 
   return toolsUsed.includes("post_act_cards") || toolsUsed.includes("route_lead_alerts");
 }
 
-export const SCOUT_BUILD = "2026-12-18.13 180d default + near-miss listing";
+export const SCOUT_BUILD = "2026-12-18.17 foolproof menu + lean mode";
 
 export const DIGEST_FINISH_PROMPT =
   "You stopped mid-digest without finishing. Finish NOW, in this run: take the candidates you already found, run score_lead on each, run check_lead_alert, then either post_act_cards + route_lead_alerts for the ones that clear the bar, or state exactly: 'No AHP-grade facility moves today' plus the top near-miss and why it failed. Do not start new broad searches. Do not narrate progress. Landlord-name company searches are a dead end — landlord signals come from scoops keyword searches only; if that branch is empty, skip it.";

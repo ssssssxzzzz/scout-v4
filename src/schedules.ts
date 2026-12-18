@@ -150,7 +150,7 @@ export function startSchedules(args: { app: App; store: DurableStore; zi: ZoomIn
     }),
   );
 
-  jobs.push(new Cron("0 12 * * 1-5", { timezone: "Etc/UTC" }, () => runScheduled("morning-digest")));
+  jobs.push(new Cron(process.env.SCOUT_DIGEST_CRON ?? "0 12 * * 1-5", { timezone: "Etc/UTC" }, () => runScheduled("morning-digest")));
   jobs.push(new Cron("0 13 * * 1", { timezone: "Etc/UTC" }, () => runScheduled("weekly-brief")));
 
   console.log("[scout] schedules armed: heartbeat 11:00 UTC daily, digest Mon-Fri 12:00 UTC, weekly Mon 13:00 UTC");
