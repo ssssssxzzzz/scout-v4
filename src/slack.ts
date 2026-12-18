@@ -392,6 +392,30 @@ export function createSlackApp(deps: ScoutDeps): App {
       return;
     }
 
+    if (/^schema\b/i.test(text)) {
+      try {
+        const tools = await zi.listTools();
+        const interesting = tools.filter((tl) => /scoop|intent|search|company/i.test(tl.name));
+        const lines: string[] = [`*ZoomInfo tools (${tools.length} total)*`];
+        for (const tl of tools) lines.push(`• zi_${tl.name}`);
+        lines.push("", "*Parameter schemas (search/scoops/intent/company tools)*");
+        for (const tl of interesting) {
+          const props = (tl.inputSchema?.properties ?? {}) as Record<string, Record<string, unknown>>;
+          const required = Array.isArray(tl.inputSchema?.required) ? (tl.inputSchema.required as string[]) : [];
+          const parts = Object.entries(props).map(([k, v]) => {
+            const type = typeof v.type === "string" ? v.type : "any";
+            const en = Array.isArray(v.enum) ? ` enum=[${(v.enum as unknown[]).slice(0, 12).join("|")}]` : "";
+            return `${k}:${type}${required.includes(k) ? "*" : ""}${en}`;
+          });
+          lines.push(`*zi_${tl.name}* — ${parts.join(", ") || "(no params)"}`);
+        }
+        await args.say({ text: lines.join("\n").slice(0, 12000), ...(args.threadTs ? { thread_ts: args.threadTs } : {}) });
+      } catch (e) {
+        await args.say({ text: `Schema dump failed: ${e instanceof Error ? e.message.slice(0, 300) : String(e)}`, ...(args.threadTs ? { thread_ts: args.threadTs } : {}) });
+      }
+      return;
+    }
+
     if (text.length < 40 && /\b(version|build)\b/i.test(text)) {
       const { SCOUT_BUILD } = await import("./playbooks.ts");
       await args.say({
