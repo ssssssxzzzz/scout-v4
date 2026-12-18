@@ -188,11 +188,15 @@ export async function runBriefing(args: {
           return { id: call.id, text: await local.run(args.ctx, parsed) };
         } catch (e) {
           if (e instanceof ZoomInfoAuthError) throw e; // fail fast — auth will not fix itself inside the loop
+          const errMsg = e instanceof Error ? e.message : String(e);
+          const isScoops500 = /search_scoops|scoops/i.test(call.function.name) && /500|Internal Server Error/i.test(errMsg);
           return {
             id: call.id,
             text: JSON.stringify({
-              error: e instanceof Error ? e.message : String(e),
-              note: "Tool failed once. Do not retry the same call; finish with what you have or report the failure in one line.",
+              error: errMsg,
+              note: isScoops500
+                ? "ZoomInfo scoops 500s when a search has no description/text anchor (verified by probe). This is NOT zero results. Retry once WITH description keywords (place + facility terms, e.g. 'North Carolina expansion', 'Holly Springs', 'cleanroom'). Never report a 500 as 'no signals found'."
+                : "Tool failed once. Do not retry the same call; finish with what you have or report the failure in one line.",
             }),
           };
         }

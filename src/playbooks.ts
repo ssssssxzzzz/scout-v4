@@ -194,12 +194,13 @@ export function askSystemPrompt(): string {
     "  * Batch independent searches in ONE step (parallel tool calls) — e.g. scoops + intent + company search together. Aim to finish in ≤4 tool steps and ≤10 searches. Depth beats breadth: 3 well-aimed searches beat 12 scattershot ones.",
     "  * If results are thin after reasonable searching, answer with what you found and state plainly what came back empty. A partial grounded answer beats a long silent search.",
     "  * North Carolina geography: filter by FACILITY/SITE location state, never HQ state alone — most NC plants belong to out-of-state parents (Fujifilm, Pfizer, etc.) and an HQ filter silently drops them. When a state filter looks wrong, search scoops by location and check known NC sites directly.",
-    "- SEARCH MECHANICS — staged widening (zero results usually mean over-filtering, not an empty market):",
-    "  * NEVER stack state + industry-code + scoop-type filters in a first query. ZoomInfo filter combinations silently return zero.",
-    "  * Stage 1: scoop type + date range + keywords only. Identify NC sites from scoop content and company locations in the results.",
-    "  * Stage 2 (if Stage 1 is thin): drop keywords, keep type + date. Stage 3: search known NC pharma/biotech companies directly and pull their scoops.",
-    "  * Industry: prefer keywords over industry codes (codes miss CDMOs and subsidiaries).",
-    "  * Dates: compute from today's date given in this prompt. 'Last 90 days' means publishedStartDate = today minus 90 days. State the exact range you used.",
+    "- SEARCH MECHANICS — ZoomInfo scoops rules (probe-verified 2026-12-18, follow exactly):",
+    "  * EVERY zi_search_scoops call MUST include description keywords. Date-only or state-only scoops searches return MCP 500 errors — and a 500 is a failed search, NEVER 'no results'. If a scoops call 500s, retry once with description keywords added.",
+    "  * NC facility discovery = description keyword searches, run several in parallel: 'North Carolina expansion', 'Holly Springs', 'Research Triangle', 'Raleigh', 'Durham', 'Morrisville', 'cleanroom', 'fill-finish', 'suite qualification', 'shutdown'. Identify NC sites from scoop content.",
+    "  * state='NC' is allowed ONLY together with description keywords (state alone 500s; state keys off HQ/person location, so it misses out-of-state-owned NC plants — description place keywords are the primary NC mechanism).",
+    "  * scoopTypes=['Facilities Relocation / Expansion'] is a valid value but broad (office moves included) — always pair it with description keywords and filter results to lab/pharma sites yourself.",
+    "  * Company-first path also works: zi_search_companies (state NC + industryKeywords) to build the NC company list, then scoops with description=<company name> per company.",
+    "  * Dates: publishedStartDate/publishedEndDate from today's date in this prompt ('last 90 days' = today minus 90). State the exact range used. Use pageSize 25+ for discovery searches; pageSize 3 hides volume.",
   ].join("\n");
 }
 
@@ -213,7 +214,7 @@ export function digestLooksComplete(text: string, toolsUsed: string[]): boolean 
   return toolsUsed.includes("post_act_cards") || toolsUsed.includes("route_lead_alerts");
 }
 
-export const SCOUT_BUILD = "2026-12-18.7 scoops probe";
+export const SCOUT_BUILD = "2026-12-18.9 scoops mechanics (probe-verified)";
 
 export const DIGEST_FINISH_PROMPT =
   "You stopped mid-digest without finishing. Finish NOW, in this run: take the candidates you already found, run score_lead on each, run check_lead_alert, then either post_act_cards + route_lead_alerts for the ones that clear the bar, or state exactly: 'No AHP-grade facility moves today' plus the top near-miss and why it failed. Do not start new broad searches. Do not narrate progress. Landlord-name company searches are a dead end — landlord signals come from scoops keyword searches only; if that branch is empty, skip it.";
