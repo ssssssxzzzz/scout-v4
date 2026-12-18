@@ -392,6 +392,46 @@ export function createSlackApp(deps: ScoutDeps): App {
       return;
     }
 
+    if (/^probe\b/i.test(text)) {
+      const iso = (d: Date) => d.toISOString().slice(0, 10);
+      const start180 = iso(new Date(Date.now() - 180 * 86_400_000));
+      const start90 = iso(new Date(Date.now() - 90 * 86_400_000));
+      const variants: Array<{ label: string; args: Record<string, unknown> }> = [
+        { label: "A sanity: date only (180d)", args: { publishedStartDate: start180, pageSize: 3 } },
+        { label: "B description=expansion (180d)", args: { description: "expansion", publishedStartDate: start180, pageSize: 3 } },
+        { label: "C description='North Carolina' (180d)", args: { description: "North Carolina", publishedStartDate: start180, pageSize: 3 } },
+        { label: "D state=NC only (180d)", args: { state: "NC", publishedStartDate: start180, pageSize: 3 } },
+        { label: "E state=NC + description=expansion (90d)", args: { state: "NC", description: "expansion", publishedStartDate: start90, pageSize: 3 } },
+        { label: "F scoopTypes=['Facilities Relocation / Expansion'] (180d)", args: { scoopTypes: ["Facilities Relocation / Expansion"], publishedStartDate: start180, pageSize: 3 } },
+        { label: "G description=Fujifilm (180d)", args: { description: "Fujifilm", publishedStartDate: start180, pageSize: 3 } },
+        { label: "H state=NC + locationSearchType=PersonOrHQ (180d)", args: { state: "NC", locationSearchType: "PersonOrHQ", publishedStartDate: start180, pageSize: 3 } },
+      ];
+      const lines: string[] = ["*ZoomInfo scoops probe* (raw counts, no LLM)"];
+      for (const v of variants) {
+        try {
+          const raw = await zi.callTool("search_scoops", v.args);
+          let count = "?";
+          let sample = "";
+          try {
+            const parsed = JSON.parse(raw) as Record<string, unknown>;
+            const content = (parsed.content as Array<{ text?: string }> | undefined)?.[0]?.text ?? raw;
+            const inner = JSON.parse(content) as Record<string, unknown>;
+            const arr = (inner.results ?? inner.data ?? inner.scoops ?? inner.items) as unknown[] | undefined;
+            const total = inner.totalCount ?? inner.total ?? inner.count;
+            count = Array.isArray(arr) ? `${arr.length} returned${total !== undefined ? ` / total ${String(total)}` : ""}` : `total=${String(total ?? "?")}`;
+            sample = content.replace(/\s+/g, " ").slice(0, 220);
+          } catch {
+            sample = raw.replace(/\s+/g, " ").slice(0, 220);
+          }
+          lines.push(`*${v.label}* → ${count}\n  ${sample}`);
+        } catch (e) {
+          lines.push(`*${v.label}* → ERROR ${e instanceof Error ? e.message.slice(0, 160) : String(e)}`);
+        }
+      }
+      await args.say({ text: lines.join("\n").slice(0, 12000), ...(args.threadTs ? { thread_ts: args.threadTs } : {}) });
+      return;
+    }
+
     if (/^schema\b/i.test(text)) {
       try {
         const tools = await zi.listTools();
