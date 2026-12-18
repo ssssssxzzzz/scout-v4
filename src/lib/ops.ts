@@ -52,13 +52,14 @@ export async function postOps(
   kind: OpsKind,
   title: string,
   detail?: string,
+  channelOverride?: string | null,
 ): Promise<OpsPostResult> {
-  const channelId = resolveOpsChannel();
+  const channelId = channelOverride !== undefined ? channelOverride : resolveOpsChannel();
   if (channelId === null) {
     return {
       ok: false,
       skipped: true,
-      reason: "SCOUT_OPS_CHANNEL_ID unset",
+      reason: "ops channel unset — say @Scout route ops here in #scout-ops, or set SCOUT_OPS_CHANNEL_ID",
     };
   }
 

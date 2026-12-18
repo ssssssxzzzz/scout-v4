@@ -1,7 +1,8 @@
 /**
- * Slack channel routing — IDs from env/secrets only.
- * Jacob creates channels manually and pastes IDs; agents never invent them.
- * Missing lane IDs are skipped cleanly (no soft fallback onto another lane).
+ * Slack channel routing — env IDs, overridable from Slack itself.
+ * Jacob routes lanes by saying "@Scout route <lane> here" in the target
+ * channel; that writes a KV override (Slack routing wins over env).
+ * Agents never invent channel IDs. Missing lane IDs are skipped cleanly.
  */
 
 export type SignalLane =
@@ -137,4 +138,69 @@ export function channelMapSummary(
     weekly: map.weekly,
     ops: map.ops,
   };
+}
+
+/** KV key holding Slack-set routing overrides: { [lane]: channelId }. */
+export const ROUTING_KV_KEY = "routing:channels";
+
+export type RoutingOverrides = Partial<Record<SignalLane, string>>;
+
+export function parseRoutingOverrides(raw: unknown): RoutingOverrides {
+  if (!raw) return {};
+  try {
+    const obj = (typeof raw === "string" ? JSON.parse(raw) : raw) as Record<string, unknown>;
+    const out: RoutingOverrides = {};
+    for (const lane of ["hot_excursions", "facility_events", "lab_moves", "weekly", "digest", "ops"] as SignalLane[]) {
+      const v = obj[lane];
+      if (typeof v === "string" && v.trim() !== "") out[lane] = v.trim();
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+/** Slack-set overrides win over env; env remains the fallback. */
+export function applyRoutingOverrides(map: ChannelMap, o: RoutingOverrides): ChannelMap {
+  const hot = o.hot_excursions ?? map.hotExcursions;
+  return {
+    ...map,
+    digest: o.digest ?? map.digest,
+    hotExcursions: hot,
+    hotLeads: hot,
+    facilityEvents: o.facility_events ?? map.facilityEvents,
+    labMoves: o.lab_moves ?? map.labMoves,
+    weekly: o.weekly ?? map.weekly,
+    ops: o.ops ?? map.ops,
+  };
+}
+
+export async function loadChannelMapResolved(store: {
+  get(key: string): Promise<unknown>;
+}): Promise<ChannelMap> {
+  const overrides = parseRoutingOverrides(await store.get(ROUTING_KV_KEY));
+  return applyRoutingOverrides(loadChannelMap(), overrides);
+}
+
+const LANE_ALIASES: Record<string, SignalLane> = {
+  "hot-excursions": "hot_excursions",
+  hot_excursions: "hot_excursions",
+  hot: "hot_excursions",
+  excursions: "hot_excursions",
+  "hot-leads": "hot_excursions",
+  "facility-events": "facility_events",
+  facility_events: "facility_events",
+  facility: "facility_events",
+  events: "facility_events",
+  "lab-moves": "lab_moves",
+  lab_moves: "lab_moves",
+  lab: "lab_moves",
+  moves: "lab_moves",
+  weekly: "weekly",
+  digest: "digest",
+  ops: "ops",
+};
+
+export function parseLaneName(raw: string): SignalLane | null {
+  return LANE_ALIASES[raw.trim().toLowerCase()] ?? null;
 }

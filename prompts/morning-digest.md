@@ -48,3 +48,11 @@ Or DM: `morning digest`.
 7. Each kept card: company, **named site/suite**, Observed signal + date, next step, templated **Why this matters for AHP**.
 8. If ≥1 card: call `post_act_cards` with `signalType` (**Claim / Contacted / Not a fit / Suppress** + Prep / Mute / Watchlist). Then `route_lead_alerts` with the same cards (lane from signalType; skip unset channel secrets). If 0 cards: say **No AHP-grade facility moves today**, skip both, and call `report_scout_ops` kind=`zero_results`.
 9. Close with dig-in by number or tap a button when cards exist. Won/lost in chat → `record_lead_outcome`. No GTM / bulk enrich. No Nighthawk. No mcp oauth. Slack only.
+
+## Completion contract (hard rule)
+
+A digest run is complete ONLY when one of these is true:
+- `post_act_cards` and `route_lead_alerts` were called for the kept cards, OR
+- you state exactly **No AHP-grade facility moves today** plus the top near-miss and why it failed.
+
+Ending with progress narration ("scoring them", "checking suppression", "two candidates might clear the bar") is a FAILED run. If a search branch returns nothing usable, move on — never end the run on it. Landlord signals (Alexandria, Longfellow) come from **scoops keyword searches only** — never company-name searches for landlord entities; an empty landlord branch means skip it and keep scoring facility candidates.

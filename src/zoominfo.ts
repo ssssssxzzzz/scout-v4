@@ -27,7 +27,17 @@ export type McpToolDef = {
 const MCP_URL = process.env.ZOOMINFO_MCP_URL ?? "https://mcp.zoominfo.com/mcp";
 const TOKEN_URL =
   process.env.ZOOMINFO_TOKEN_URL ?? "https://okta-login.zoominfo.com/oauth2/default/v1/token";
-const SCOPE = process.env.ZOOMINFO_SCOPE ?? "zi_api zi_mcp api:data:mcp"; // client-credentials: no openid/profile/email (ZoomInfo rejects OIDC scopes on this grant)
+// client-credentials: no openid/profile/email (ZoomInfo rejects OIDC scopes on this grant).
+// Scope grants vary by MCP App, so on invalid_scope we step down this list automatically
+// instead of failing — the first scope ZoomInfo accepts wins and is remembered.
+const SCOPE_CANDIDATES = [
+  (process.env.ZOOMINFO_SCOPE ?? "").trim(),
+  "zi_api zi_mcp api:data:mcp",
+  "zi_mcp api:data:mcp",
+  "zi_mcp",
+  "",
+].filter((s, i, a) => a.indexOf(s) === i);
+let acceptedScope: string | null = null;
 
 type TokenCache = { accessToken: string; expiresAtMs: number };
 
@@ -61,31 +71,46 @@ export class ZoomInfoMcp {
       );
     }
 
-    const body = new URLSearchParams({
-      grant_type: "client_credentials",
-      client_id: clientId,
-      client_secret: clientSecret,
-      scope: SCOPE,
-    });
-
-    let res: Response;
-    try {
-      res = await fetch(TOKEN_URL, {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body,
-        signal: AbortSignal.timeout(20_000),
+    const scopesToTry = acceptedScope !== null ? [acceptedScope] : SCOPE_CANDIDATES;
+    let res: Response | null = null;
+    let lastScopeError = "";
+    for (const scope of scopesToTry) {
+      const body = new URLSearchParams({
+        grant_type: "client_credentials",
+        client_id: clientId,
+        client_secret: clientSecret,
+        ...(scope ? { scope } : {}),
       });
-    } catch (e) {
-      throw new ZoomInfoUnavailableError(
-        `ZoomInfo token endpoint unreachable: ${e instanceof Error ? e.message : String(e)}`,
+      let attempt: Response;
+      try {
+        attempt = await fetch(TOKEN_URL, {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body,
+          signal: AbortSignal.timeout(20_000),
+        });
+      } catch (e) {
+        throw new ZoomInfoUnavailableError(
+          `ZoomInfo token endpoint unreachable: ${e instanceof Error ? e.message : String(e)}`,
+        );
+      }
+      if (attempt.ok) {
+        acceptedScope = scope;
+        res = attempt;
+        break;
+      }
+      const text = await attempt.text().catch(() => "");
+      if (/invalid_scope/i.test(text)) {
+        lastScopeError = text.slice(0, 200);
+        continue; // try the next narrower scope
+      }
+      throw new ZoomInfoAuthError(
+        `ZoomInfo client_credentials failed (HTTP ${attempt.status}). Check the MCP App client ID/secret and that a ZoomInfo admin assigned DevPortal/API access. ${text.slice(0, 200)}`,
       );
     }
-
-    if (!res.ok) {
-      const text = await res.text().catch(() => "");
+    if (!res) {
       throw new ZoomInfoAuthError(
-        `ZoomInfo client_credentials failed (HTTP ${res.status}). Check the MCP App client ID/secret and that a ZoomInfo admin assigned DevPortal/API access. ${text.slice(0, 200)}`,
+        `ZoomInfo rejected every scope tried (${scopesToTry.map((s) => s || "(none)").join(" | ")}). Check the MCP App's granted scopes. ${lastScopeError}`,
       );
     }
 

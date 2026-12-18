@@ -12,7 +12,7 @@ import { loadWatchlist, saveWatchlist } from "./lib/watchlist.ts";
 import { loadMuteList, saveMuteList } from "./lib/mute-list.ts";
 import { loadLead, ensureLead, markOutcome, checkDayDedupe, recordDayPost } from "./lib/lead-state.ts";
 import { DIGEST_TARGET_KV_KEY, parseDigestTarget, digestTargetFromEnv } from "./lib/digest-target.ts";
-import { loadChannelMap, resolveLaneChannel, laneSecretNames } from "./lib/channel-map.ts";
+import { loadChannelMapResolved, resolveLaneChannel, laneSecretNames } from "./lib/channel-map.ts";
 import { laneForSignalType, parseLane } from "./lib/lanes.ts";
 import { postOps, type OpsKind } from "./lib/ops.ts";
 import { buildActCardBlocks, actCardFallbackText, type ActCardInput } from "./lib/act-cards.ts";
@@ -374,12 +374,13 @@ export const LOCAL_TOOLS: LocalTool[] = [
       if (!ctx.slack) return JSON.stringify({ ok: false, reason: "no_slack_client" });
       const rawCards = Array.isArray(args.cards) ? (args.cards as Record<string, unknown>[]) : [];
       const results: unknown[] = [];
+      const map = await loadChannelMapResolved(ctx.store);
       for (const raw of rawCards.slice(0, 3)) {
         const card = cardFromArgs(raw);
         const lane = card.lane ?? laneForSignalType(card.signalType ?? "");
-        const channelId = resolveLaneChannel(lane);
+        const channelId = resolveLaneChannel(lane, map);
         if (!channelId) {
-          results.push({ company: card.company, lane, skipped: "skipped_missing_channel", hint: `Set ${laneSecretNames(lane).join(" or ")}` });
+          results.push({ company: card.company, lane, skipped: "skipped_missing_channel", hint: `Say "@Scout route ${lane.replace(/_/g, "-")} here" in the target Slack channel, or set ${laneSecretNames(lane).join(" or ")}` });
           continue;
         }
         const dup = await checkDayDedupe(ctx.store, card.company);
@@ -401,7 +402,7 @@ export const LOCAL_TOOLS: LocalTool[] = [
         }
         results.push({ company: card.company, lane, channelId, ok: posted.ok === true, error: posted.error });
       }
-      return JSON.stringify({ routed: results, channelMap: loadChannelMap() });
+      return JSON.stringify({ routed: results, channelMap: map });
     },
   },
   {
