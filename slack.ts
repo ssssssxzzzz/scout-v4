@@ -392,6 +392,15 @@ export function createSlackApp(deps: ScoutDeps): App {
       return;
     }
 
+    if (text.length < 40 && /\b(version|build)\b/i.test(text)) {
+      const { SCOUT_BUILD } = await import("./playbooks.ts");
+      await args.say({
+        text: `Scout build: ${SCOUT_BUILD} · model: ${process.env.LLM_MODEL ?? "(default)"}`,
+        ...(args.threadTs ? { thread_ts: args.threadTs } : {}),
+      });
+      return;
+    }
+
     if (/send morning digests here/i.test(text)) {
       await store.put(DIGEST_TARGET_KV_KEY, {
         channelId: args.channelId,

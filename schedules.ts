@@ -64,13 +64,26 @@ export function startSchedules(args: { app: App; store: DurableStore; zi: ZoomIn
       const sys = systemPrompt(
         kind === "morning-digest" ? ["morning-digest", "three-feeds"] : ["weekly-brief", "three-feeds"],
       );
+      let lastProgressAt = 0;
       let result = await runBriefing({
         systemPrompt: sys,
         userPrompt: kind === "morning-digest" ? morningDigestPrompt() : PLAYBOOKS[6].prompt(""),
         ctx,
         zi,
         maxToolCalls: 25,
-        timeoutMs: 300_000,
+        timeoutMs: 480_000,
+        onProgress: ({ toolCalls, elapsedMs }) => {
+          const now = Date.now();
+          if (!posted.ts || now - lastProgressAt < 10_000) return;
+          lastProgressAt = now;
+          void app.client.chat
+            .update({
+              channel: channelId,
+              ts: posted.ts as string,
+              text: `${header} (working — ${toolCalls} searches done, ${Math.round(elapsedMs / 1000)}s in)`,
+            })
+            .catch(() => undefined);
+        },
       });
       const { digestLooksComplete, DIGEST_FINISH_PROMPT } = await import("./playbooks.ts");
       if (!digestLooksComplete(result.text, result.toolsUsed)) {
@@ -128,7 +141,7 @@ export function startSchedules(args: { app: App; store: DurableStore; zi: ZoomIn
         await ops(
           "heartbeat",
           "Scout daily heartbeat — schedules alive",
-          `digest_armed=${target !== null} · digest_channel=${map.digest ? "set" : "unset"} · hot=${map.hotLeads ? "set" : "unset"} · weekly=${map.weekly ? "set" : "unset"} · threshold=${scoring.threshold} · zoominfo=${ziHealth.ok ? "ok" : ziHealth.detail} · utc=${new Date().toISOString()}`,
+          `build=${(await import("./playbooks.ts")).SCOUT_BUILD} · model=${process.env.LLM_MODEL ?? "default"} · digest_armed=${target !== null} · digest_channel=${map.digest ? "set" : "unset"} · hot=${map.hotLeads ? "set" : "unset"} · weekly=${map.weekly ? "set" : "unset"} · threshold=${scoring.threshold} · zoominfo=${ziHealth.ok ? "ok" : ziHealth.detail} · utc=${new Date().toISOString()}`,
         );
       } catch (e) {
         await ops("failure", "ops-heartbeat failed", e instanceof Error ? e.message : String(e));

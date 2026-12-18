@@ -129,7 +129,7 @@ export async function runBriefing(args: {
         max_tokens: MAX_TOKENS,
         temperature: 0.3,
       }),
-      signal: AbortSignal.timeout(Math.min(remaining, 120_000)),
+      signal: AbortSignal.timeout(Math.min(remaining, 180_000)),
     });
 
     if (!res.ok) {
@@ -201,8 +201,26 @@ export async function runBriefing(args: {
     toolCalls += msg.tool_calls.length;
     toolsUsed.push(...msg.tool_calls.map((c) => c.function.name));
     for (const r of results) {
-      messages.push({ role: "tool", tool_call_id: r.id, content: r.text.slice(0, 60_000) });
+      // ZoomInfo payloads are huge; 15k chars keeps the signal, drops the bloat
+      // that was slowing every subsequent model step.
+      const trimmed =
+        r.text.length > 15_000
+          ? `${r.text.slice(0, 15_000)}\n[result truncated at 15000 chars — narrow the search if you need more]`
+          : r.text;
+      messages.push({ role: "tool", tool_call_id: r.id, content: trimmed });
     }
+    // Context budget: if history balloons, stub out the oldest tool results.
+    let totalChars = messages.reduce((n, m) => n + (typeof m.content === "string" ? m.content.length : 0), 0);
+    for (const m of messages) {
+      if (totalChars <= 140_000) break;
+      if (m.role === "tool" && typeof m.content === "string" && m.content.length > 2_000) {
+        totalChars -= m.content.length - 200;
+        m.content = "[earlier tool result trimmed to keep the run fast — re-search narrowly if needed]";
+      }
+    }
+    console.log(
+      `[scout] step ${step} tools=[${msg.tool_calls.map((c) => c.function.name).join(",")}] elapsed=${Math.round((Date.now() - startedAt) / 1000)}s ctxChars=${totalChars}`,
+    );
     args.onProgress?.({
       toolCalls,
       lastTools: msg.tool_calls.map((c) => c.function.name),
