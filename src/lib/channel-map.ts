@@ -11,6 +11,7 @@ export type SignalLane =
   | "lab_moves"
   | "weekly"
   | "digest"
+  | "watchlist"
   | "ops";
 
 export type ChannelMap = {
@@ -20,6 +21,7 @@ export type ChannelMap = {
   facilityEvents: string | null;
   labMoves: string | null;
   weekly: string | null;
+  watchlist: string | null;
   ops: string | null;
   digestTeamId: string | null;
   /** @deprecated Phase 1 name — same as hotExcursions when only HOT_LEADS is set. */
@@ -48,6 +50,7 @@ export function loadChannelMap(): ChannelMap {
     facilityEvents: envId("SCOUT_CHANNEL_FACILITY_EVENTS"),
     labMoves: envId("SCOUT_CHANNEL_LAB_MOVES"),
     weekly: envId("SCOUT_CHANNEL_WEEKLY"),
+    watchlist: envId("SCOUT_CHANNEL_WATCHLIST"),
     ops: envId("SCOUT_OPS_CHANNEL_ID"),
     digestTeamId: envId("SCOUT_DIGEST_TEAM_ID"),
     hotLeads: hotExcursions,
@@ -100,6 +103,8 @@ export function resolveLaneChannel(
       return map.weekly;
     case "digest":
       return map.digest;
+    case "watchlist":
+      return map.watchlist;
     case "ops":
       return map.ops;
     default:
@@ -120,6 +125,8 @@ export function laneSecretNames(lane: SignalLane): string[] {
       return ["SCOUT_CHANNEL_WEEKLY"];
     case "digest":
       return ["SCOUT_DIGEST_CHANNEL_ID", "SCOUT_CHANNEL_DIGEST"];
+    case "watchlist":
+      return ["SCOUT_CHANNEL_WATCHLIST"];
     case "ops":
       return ["SCOUT_OPS_CHANNEL_ID"];
     default:
@@ -136,6 +143,7 @@ export function channelMapSummary(
     facility_events: map.facilityEvents,
     lab_moves: map.labMoves,
     weekly: map.weekly,
+    watchlist: map.watchlist,
     ops: map.ops,
   };
 }
@@ -150,7 +158,7 @@ export function parseRoutingOverrides(raw: unknown): RoutingOverrides {
   try {
     const obj = (typeof raw === "string" ? JSON.parse(raw) : raw) as Record<string, unknown>;
     const out: RoutingOverrides = {};
-    for (const lane of ["hot_excursions", "facility_events", "lab_moves", "weekly", "digest", "ops"] as SignalLane[]) {
+    for (const lane of ["hot_excursions", "facility_events", "lab_moves", "weekly", "digest", "watchlist", "ops"] as SignalLane[]) {
       const v = obj[lane];
       if (typeof v === "string" && v.trim() !== "") out[lane] = v.trim();
     }
@@ -171,6 +179,7 @@ export function applyRoutingOverrides(map: ChannelMap, o: RoutingOverrides): Cha
     facilityEvents: o.facility_events ?? map.facilityEvents,
     labMoves: o.lab_moves ?? map.labMoves,
     weekly: o.weekly ?? map.weekly,
+    watchlist: o.watchlist ?? map.watchlist,
     ops: o.ops ?? map.ops,
   };
 }
@@ -197,6 +206,8 @@ const LANE_ALIASES: Record<string, SignalLane> = {
   lab: "lab_moves",
   moves: "lab_moves",
   weekly: "weekly",
+  watchlist: "watchlist",
+  watch: "watchlist",
   digest: "digest",
   ops: "ops",
 };

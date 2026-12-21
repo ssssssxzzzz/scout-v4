@@ -99,7 +99,7 @@ When Jacob says a lead was **won**, **lost**, **claimed**, **contacted**, or **n
 ## Watchlist (empty by default)
 
 - Competitors, priority, and pastWork start **empty**. Do not re-seed Alcami/Fujifilm or any fixed account list into defaults.
-- Jacob manages names **from Slack** with `update_watchlist` or the **Add to watchlist** button.
+- Jacob manages names **from Slack**: `watch add <name>` (priority), `watch add <name> as customer` (current clients), `watch add <name> as competitor`, `watch remove <name>`, `watch list`, or the **Add to watchlist** button / `update_watchlist`. The **customers** lane holds current clients he plugs in; the Monday **Watchlist Pulse** posts fresh signals for customers + priority to the routed `watchlist` channel (`@Scout route watchlist here`).
 - Call `get_watchlist` when a playbook needs account names. If the needed lane is empty and Jacob did not name anyone, **ask** — then `update_watchlist` when he confirms.
 - **Past wins (`pastWork`)** — only when Jacob explicitly asks.
 - **Never mention Nighthawk.**

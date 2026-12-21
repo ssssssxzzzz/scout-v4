@@ -8,6 +8,7 @@ export type Watchlist = {
   competitors: string[];
   priority: string[];
   pastWork: string[];
+  customers: string[];
   notes: string;
 };
 
@@ -17,13 +18,14 @@ const DEFAULT: Watchlist = {
   competitors: [],
   priority: [],
   pastWork: [],
+  customers: [],
   notes:
-    "Empty by default. Add competitors / priority / pastWork from Slack via update_watchlist. Never seed fixed account lists. Prefer pastWork only when Jacob explicitly asks about past wins.",
+    "Empty by default. Jacob edits from Slack: `@Scout watch add <name>` (priority), `watch add <name> as customer|competitor|past work`, `watch remove <name>`, `watch list`. Never seed fixed account lists. Customers lane = current clients plugged in by Jacob; the weekly watchlist pulse covers customers + priority.",
 };
 
 function clean(raw: unknown): Watchlist {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
-    return { competitors: [], priority: [], pastWork: [], notes: DEFAULT.notes };
+    return { competitors: [], priority: [], pastWork: [], customers: [], notes: DEFAULT.notes };
   }
   const o = raw as Record<string, unknown>;
   const arr = (v: unknown): string[] =>
@@ -32,6 +34,7 @@ function clean(raw: unknown): Watchlist {
     competitors: arr(o.competitors),
     priority: arr(o.priority),
     pastWork: arr(o.pastWork),
+    customers: arr(o.customers),
     notes: typeof o.notes === "string" ? o.notes : DEFAULT.notes,
   };
 }

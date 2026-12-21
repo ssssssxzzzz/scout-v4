@@ -213,7 +213,7 @@ export const LOCAL_TOOLS: LocalTool[] = [
   },
   {
     name: "get_watchlist",
-    description: "Return the watchlist (competitors, priority, pastWork). Empty is normal — never invent names.",
+    description: "Return the watchlist (competitors, priority, pastWork, customers). Customers = current clients Jacob plugged in. Empty is normal — never invent names.",
     parameters: { type: "object", properties: {} },
     async run(ctx) {
       return JSON.stringify(await loadWatchlist(ctx.store));
@@ -221,18 +221,18 @@ export const LOCAL_TOOLS: LocalTool[] = [
   },
   {
     name: "update_watchlist",
-    description: "Add or remove watchlist names. lane is competitors, priority, or pastWork.",
+    description: "Add or remove watchlist names. lane is competitors, priority, pastWork, or customers (current clients).",
     parameters: {
       type: "object",
       properties: {
-        lane: { type: "string", enum: ["competitors", "priority", "pastWork"] },
+        lane: { type: "string", enum: ["competitors", "priority", "pastWork", "customers"] },
         add: { type: "array", items: { type: "string" } },
         remove: { type: "array", items: { type: "string" } },
       },
       required: ["lane"],
     },
     async run(ctx, args) {
-      const lane = str(args.lane) as "competitors" | "priority" | "pastWork";
+      const lane = str(args.lane) as "competitors" | "priority" | "pastWork" | "customers";
       const wl = await loadWatchlist(ctx.store);
       const set = new Set(wl[lane]);
       for (const n of strArr(args.add)) set.add(n.trim());

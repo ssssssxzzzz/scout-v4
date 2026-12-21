@@ -152,7 +152,33 @@ export function startSchedules(args: { app: App; store: DurableStore; zi: ZoomIn
 
   jobs.push(new Cron(process.env.SCOUT_DIGEST_CRON ?? "0 12 * * 1-5", { timezone: "Etc/UTC" }, () => runScheduled("morning-digest")));
   jobs.push(new Cron("0 13 * * 1", { timezone: "Etc/UTC" }, () => runScheduled("weekly-brief")));
+  jobs.push(new Cron("30 13 * * 1", { timezone: "Etc/UTC" }, async () => {
+    try {
+      const map = await loadChannelMapResolved(store);
+      const channelId = map.watchlist ?? "";
+      if (!channelId) {
+        await ops("info", "watchlist pulse skipped — no channel", "Say `@Scout route watchlist here` in the #watchlist channel.");
+        return;
+      }
+      const { loadWatchlist } = await import("./lib/watchlist.ts");
+      const wl = await loadWatchlist(store);
+      if (wl.customers.length === 0 && wl.priority.length === 0) {
+        await app.client.chat.postMessage({ channel: channelId, text: "*Watchlist pulse* — the watchlist is empty. Add names: `@Scout watch add <company>` (tentative target) or `@Scout watch add <company> as customer` (current client). I'll pulse them every Monday." }).catch(() => undefined);
+        return;
+      }
+      const { WATCHLIST_PULSE_PROMPT } = await import("./playbooks.ts");
+      const ctx: ToolContext = { store, zi, slack: app.client as unknown as ToolContext["slack"], channelId, userId: "scheduled" };
+      const result = await runBriefing({
+        systemPrompt: systemPrompt(["three-feeds"]),
+        userPrompt: WATCHLIST_PULSE_PROMPT,
+        ctx, zi, maxToolCalls: 25, timeoutMs: 300_000,
+      });
+      await app.client.chat.postMessage({ channel: channelId, text: result.text.slice(0, 3500) }).catch(() => undefined);
+    } catch (e) {
+      await ops("failure", "watchlist pulse failed", e instanceof Error ? e.message : String(e));
+    }
+  }));
 
-  console.log("[scout] schedules armed: heartbeat 11:00 UTC daily, digest Mon-Fri 12:00 UTC, weekly Mon 13:00 UTC");
+  console.log("[scout] schedules armed: heartbeat 11:00 UTC daily, digest Mon-Fri 12:00 UTC, weekly Mon 13:00 UTC, watchlist pulse Mon 13:30 UTC");
   return jobs;
 }

@@ -61,7 +61,8 @@ export const MENU_TEXT =
   "*4 Intent spikes* — companies researching sterile/decon topics\n" +
   "*5 Prep account* — one named account, meeting-ready\n" +
   "*6 Weekly brief* — the week's ranked NC opportunities\n\n" +
-  "*Quick commands:* `morning digest` · `weekly brief` · `usage` · `routing` · `schedules` · `version`\n" +
+  "*Quick commands:* `morning digest` · `weekly brief` · `watch list` · `watch pulse` · `usage` · `routing` · `schedules` · `version`\n" +
+  "*Watchlist:* `watch add <company>` (target) · `watch add <company> as customer` · `watch remove <company>` · `watch list` — pulse posts Mondays in the routed watchlist channel.\n" +
   "Automatic: morning digest Mon/Wed/Fri ≈7am ET + Monday weekly ≈8am ET. Fresh searches use ZoomInfo credits; cached results are marked and free.";
 
 export type Playbook = {
@@ -224,7 +225,14 @@ export function digestLooksComplete(text: string, toolsUsed: string[]): boolean 
   return toolsUsed.includes("post_act_cards") || toolsUsed.includes("route_lead_alerts");
 }
 
-export const SCOUT_BUILD = "2026-12-18.19 widened scope + decon vendor intel";
+export const SCOUT_BUILD = "2026-12-21.20 editable watchlist + pulse channel";
+
+export const WATCHLIST_PULSE_PROMPT =
+  "Run the Watchlist Pulse — finger on the pulse of Jacob's tentative and current customers.\n" +
+  "Call get_watchlist first. Cover the customers lane (current clients) and the priority lane (tentative targets). If both are empty, say the watchlist is empty and how to add names (`@Scout watch add <name>`, `watch add <name> as customer`) — do not run ZoomInfo searches, do not invent names.\n" +
+  "For each watched account (cap 12; customers first), pull the freshest facility/ops/QA signals: scoops with description=<company name> (probe-verified: description anchor required; never state-only or date-only scoops searches), plus intent only when paired with a named site. Window: last 30 days unless Jacob asked otherwise.\n" +
+  "Report per account: NEW signals (company, site, what happened, date, AHP why-line) or one quiet line when nothing new. Group: *Needs attention* (dated facility/ops/QA signal tied to decon, install, move, or suite work) then *Quiet* (name only). Never pad. Every claim needs a date and a Sources line.\n" +
+  "Credit discipline: one description search per account; stop at 12 accounts; note any account skipped.";
 
 export const DIGEST_FINISH_PROMPT =
   "You stopped mid-digest without finishing. Finish NOW, in this run: take the candidates you already found, run score_lead on each, run check_lead_alert, then either post_act_cards + route_lead_alerts for the ones that clear the bar, or state exactly: 'No AHP-grade facility moves today' plus the top near-miss and why it failed. Do not start new broad searches. Do not narrate progress. Landlord-name company searches are a dead end — landlord signals come from scoops keyword searches only; if that branch is empty, skip it.";

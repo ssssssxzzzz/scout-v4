@@ -373,6 +373,7 @@ export function createSlackApp(deps: ScoutDeps): App {
             `• facility-events → ${fmt(map.facilityEvents)}`,
             `• lab-moves → ${fmt(map.labMoves)}`,
             `• weekly → ${fmt(map.weekly)}`,
+            `• watchlist → ${fmt(map.watchlist)}`,
             `• ops → ${fmt(map.ops)}`,
             "Change one: go to that channel and say `@Scout route <lane> here`. Clear one: `@Scout unroute <lane>`.",
           ].join("\n"),
@@ -383,7 +384,7 @@ export function createSlackApp(deps: ScoutDeps): App {
       const lane = parseLaneName((routeMatch ?? unrouteMatch)![1]);
       if (!lane) {
         await args.say({
-          text: "Lanes: `hot-excursions`, `facility-events`, `lab-moves`, `weekly`, `digest`, `ops`. Example: `@Scout route facility-events here`",
+          text: "Lanes: `hot-excursions`, `facility-events`, `lab-moves`, `weekly`, `watchlist`, `digest`, `ops`. Example: `@Scout route watchlist here`",
           ...(args.threadTs ? { thread_ts: args.threadTs } : {}),
         });
         return;
@@ -410,6 +411,60 @@ export function createSlackApp(deps: ScoutDeps): App {
           ...(args.threadTs ? { thread_ts: args.threadTs } : {}),
         });
       }
+      return;
+    }
+
+    // --- Editable watchlist (plain commands, no LLM) ---
+    const watchAdd = text.match(/^watch\s+add\s+(.+?)(?:\s+as\s+(customer|competitor|past\s*work|priority))?\s*$/i);
+    const watchRemove = text.match(/^watch\s+remove\s+(.+)$/i);
+    if (watchAdd || watchRemove || /^watch\s+list\b/i.test(text) || /^watchlist\b/i.test(text)) {
+      const wl = await loadWatchlist(store);
+      const laneName = (l: string) => (l === "pastWork" ? "past work" : l);
+      const fmtList = () => {
+        const line = (label: string, names: string[]) => `• *${label}:* ${names.length ? names.join(", ") : "—"}`;
+        return [
+          "*Scout watchlist*",
+          line("Customers (current clients)", wl.customers),
+          line("Priority (tentative targets)", wl.priority),
+          line("Competitors", wl.competitors),
+          line("Past work", wl.pastWork),
+          "Edit: `watch add <company>` · `watch add <company> as customer` · `watch remove <company>` · `watch pulse` (fresh signals now).",
+        ].join("\n");
+      };
+      if (watchAdd) {
+        const name = watchAdd[1].trim();
+        const kind = (watchAdd[2] ?? "priority").toLowerCase().replace(/\s+/g, "");
+        const lane = (kind === "customer" ? "customers" : kind === "competitor" ? "competitors" : kind === "pastwork" ? "pastWork" : "priority") as "customers" | "competitors" | "pastWork" | "priority";
+        if (!wl[lane].some((n) => n.toLowerCase() === name.toLowerCase())) wl[lane].push(name);
+        await saveWatchlist(store, wl);
+        await args.say({ text: `Watching *${name}* (${laneName(lane)}). It joins the Monday pulse in the watchlist channel.\n${fmtList()}`, ...(args.threadTs ? { thread_ts: args.threadTs } : {}) });
+        return;
+      }
+      if (watchRemove) {
+        const name = watchRemove[1].trim();
+        let removed = 0;
+        for (const lane of ["customers", "priority", "competitors", "pastWork"] as const) {
+          const before = wl[lane].length;
+          wl[lane] = wl[lane].filter((n) => n.toLowerCase() !== name.toLowerCase());
+          removed += before - wl[lane].length;
+        }
+        await saveWatchlist(store, wl);
+        await args.say({ text: removed ? `Removed *${name}* from the watchlist.\n${fmtList()}` : `*${name}* isn't on the watchlist.\n${fmtList()}`, ...(args.threadTs ? { thread_ts: args.threadTs } : {}) });
+        return;
+      }
+      await args.say({ text: fmtList(), ...(args.threadTs ? { thread_ts: args.threadTs } : {}) });
+      return;
+    }
+    if (/^watch\s+pulse\b/i.test(text)) {
+      const { WATCHLIST_PULSE_PROMPT } = await import("./playbooks.ts");
+      await runPlaybook({
+        playbook: 3,
+        extra: WATCHLIST_PULSE_PROMPT,
+        channelId: args.channelId,
+        threadTs: args.threadTs,
+        userId: args.userId,
+        say: args.say,
+      });
       return;
     }
 
